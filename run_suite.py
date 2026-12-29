@@ -456,6 +456,14 @@ def peak_memory_mib(directory):
     return round(peak, 1) if peak else None
 
 
+def max_resource_sample_gap_seconds(directory):
+    samples = directory / "resources.jsonl"
+    if not samples.exists():
+        return None
+    times = [dt.datetime.fromisoformat(json.loads(line)["timestamp"]) for line in samples.read_text().splitlines()]
+    return round(max(((later - earlier).total_seconds() for earlier, later in zip(times, times[1:])), default=0), 2)
+
+
 def run_case(docker, image, suite, test_name, producer, consumer, result_root, timeout):
     test_path, node_count, parameters = TESTS[test_name]
     case_name = f"{test_name}-{producer}-{consumer}" if producer else f"{test_name}-{consumer}"
@@ -576,6 +584,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                   "upstream": upstream, "adapter_evidence": evidence,
                   "fault_evidence": fault_evidence,
                   "peak_sampled_container_memory_mib": peak_memory_mib(directory),
+                  "max_resource_sample_gap_seconds": max_resource_sample_gap_seconds(directory),
                   "cleanup_errors": cleanup_errors}
         write_json(directory / "result.json", result)
         print(json.dumps({key: value for key, value in result.items() if key != "fault_evidence"}), flush=True)
