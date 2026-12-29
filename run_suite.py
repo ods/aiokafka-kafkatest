@@ -57,15 +57,68 @@ for mode in ("hard_shutdown", "clean_bounce", "hard_bounce"):
     symbol, workers, params = TESTS["replication"]
     TESTS[f"replication-{mode.replace('_', '-')}"] = (symbol, workers, {**params, "failure_mode": mode})
 
+# Additional classic-group recovery parameterizations.
+for name in ("consumer-failure", "broker-failure-clean", "broker-failure-hard"):
+    symbol, workers, params = TESTS[name]
+    TESTS[f"{name}-auto-commit"] = (symbol, workers, {**params, "enable_autocommit": True})
+TESTS["broker-rolling-bounce"] = (
+    "client/consumer_test.py::OffsetValidationTest.test_broker_rolling_bounce", 7, GROUP_PARAMETERS,
+)
+for mode in ("all", "rolling"):
+    for static in (True, False):
+        membership = "static" if static else "dynamic"
+        TESTS[f"{membership}-consumer-bounce-{mode}"] = (
+            "client/consumer_test.py::OffsetValidationTest.test_static_consumer_bounce_with_eager_assignment", 7,
+            {**GROUP_PARAMETERS, "clean_shutdown": True, "static_membership": static,
+             "bounce_mode": mode, "num_bounces": 5},
+        )
+    TESTS[f"static-consumer-rejoin-{mode}"] = (
+        "client/consumer_test.py::OffsetValidationTest.test_static_consumer_persisted_after_rejoin", 7,
+        {**GROUP_PARAMETERS, "bounce_mode": mode},
+    )
+for conflicts in (1, 2):
+    for stage in ("all", "stable"):
+        TESTS[f"static-fencing-{conflicts}-{stage}"] = (
+            "client/consumer_test.py::OffsetValidationTest.test_fencing_static_consumer", 10,
+            {**GROUP_PARAMETERS, "num_conflict_consumers": conflicts, "fencing_stage": stage},
+        )
+
+for bounce in (False, True):
+    for from_zero in (False, True):
+        mode = "bounce" if bounce else "live"
+        offset = "zero" if from_zero else "retained"
+        TESTS[f"reassign-{mode}-{offset}"] = (
+            "core/reassign_partitions_test.py::ReassignPartitionsTest.test_reassign_partitions", 8,
+            {**GROUP_PARAMETERS, "bounce_brokers": bounce, "reassign_from_offset_zero": from_zero},
+        )
+
+
+def is_console(test_name):
+    return test_name.startswith("reassign-")
+
 
 def is_replication(test_name):
     return TESTS[test_name][0] == TESTS["replication"][0]
 
 
-# Five rounds of three consumer restarts, followed by final shutdowns.
+# Expected complete process lifetimes per participating consumer worker.
+def consumer_lifetimes(name):
+    if name == "smoke" or is_replication(name) or is_console(name):
+        return [1]
+    if name.startswith("consumer-bounce-"):
+        return [6, 6, 6]
+    if name.startswith(("static-consumer-bounce-", "dynamic-consumer-bounce-")):
+        return [1, 6, 6]
+    if name.startswith("static-consumer-rejoin-"):
+        return [2, 2, 2]
+    if name.startswith("static-fencing-"):
+        return [1] * (3 + TESTS[name][2]["num_conflict_consumers"])
+    return [1, 1, 1]
+
+
 TEST_CLIENT_COUNTS = {
-    name: (0, 1) if name == "smoke" else (1, 1) if is_replication(name) else
-    (1, 18) if name.startswith("consumer-bounce-") else (1, 3)
+    name: (0 if name == "smoke" else 2 if is_console(name) and not TESTS[name][2]["reassign_from_offset_zero"] else 1,
+           sum(consumer_lifetimes(name)))
     for name in TESTS
 }
 CLIENT_GLOBALS = {
@@ -224,6 +277,9 @@ def read_adapter_evidence(directory, role):
             records_consumed=sum(event["count"] for event in events if event.get("name") == "records_consumed"),
             record_events=sum(event.get("name") == "record_data" for event in events),
             successful_commits=sum(event.get("name") == "offsets_committed" and bool(event.get("success")) for event in events),
+            auto_commits=sum(event.get("name") == "auto_commit_success" for event in events),
+            fenced=sum(event.get("name") == "consumer_fenced" for event in events),
+            assignments=sum(event.get("name") == "partitions_assigned" for event in events),
         )
     return evidence
 
@@ -238,14 +294,16 @@ def verified_participation(test_name, evidence):
     if consumer is not None:
         if consumer["started"] != consumer_count or consumer["stopped"] != consumer_count:
             return False
-        expected_workers = 1 if test_name == "smoke" or is_replication(test_name) else 3
-        lifetimes = consumer_count // expected_workers
-        if len(consumer["workers"]) != expected_workers or any(
-            counts != {"started": lifetimes, "stopped": lifetimes}
-            for counts in consumer["workers"].values()
+        expected = consumer_lifetimes(test_name)
+        workers = consumer["workers"].values()
+        if sorted(counts["started"] for counts in workers) != expected or any(
+            counts["started"] != counts["stopped"] for counts in workers
         ):
             return False
-        if test_name != "smoke" and not (consumer["records_consumed"] and consumer["successful_commits"]):
+        if test_name.startswith("static-fencing-"):
+            return consumer["fenced"] == TESTS[test_name][2]["num_conflict_consumers"] and consumer["assignments"] >= 3
+        commits = consumer["auto_commits"] if TESTS[test_name][2].get("enable_autocommit") or is_console(test_name) else consumer["successful_commits"]
+        if test_name != "smoke" and not (consumer["records_consumed"] and commits):
             return False
         if is_replication(test_name) and consumer["record_events"] != consumer["records_consumed"]:
             return False
@@ -259,7 +317,7 @@ def read_fault_evidence(directory):
                        for parent in file.relative_to(directory).parents)]
     if len(logs) != 1:
         return []
-    consumer_start = re.compile(r"Running VerifiableConsumer-\S+ node \d+ on (\S+)")
+    consumer_start = re.compile(r"Running (?:VerifiableConsumer|ConsoleConsumer)-\S+ node \d+ on (\S+)")
     producer_start = re.compile(r"Running VerifiableProducer-\S+ node \d+ on (\S+)")
     kafka_start = re.compile(r"Attempting to start KafkaService \w+ on \S+@(\S+) with command:")
     kill = re.compile(r"\S+@(\S+): Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
@@ -275,6 +333,10 @@ def read_fault_evidence(directory):
                 worker = match[1]
                 roles[worker] = role
                 events.append({"event": "start", "role": role, "worker": worker, "teardown": teardown, "log": line})
+        for message, event in (("Executing parition reassignment...", "reassign_execute"),
+                               ("Verifying partition reassignment...", "reassign_verify")):
+            if message in line:
+                events.append({"event": event, "role": "kafka", "teardown": teardown, "log": line})
         if match := kill.search(line):
             worker, sig, pid = match.groups()
             events.append({"event": "signal", "role": roles.get(worker, "other"), "worker": worker,
@@ -286,14 +348,27 @@ def verified_faults(test_name, events):
     if test_name in ("smoke", "group"):
         return True
     active = [event for event in events if not event["teardown"]]
-    role = "consumer" if test_name.startswith("consumer-") else "kafka"
+    role = "consumer" if "consumer-bounce-" in test_name or test_name.startswith("consumer-failure") else "kafka"
     expected_signal = 9 if "hard" in test_name else 15
     starts = [event for event in active if event["role"] == role and event["event"] == "start"]
     signals = [event for event in active if event["role"] == role and event["event"] == "signal"
                and event["signal"] == expected_signal]
+    if is_console(test_name):
+        bounces = 2 if TESTS[test_name][2]["bounce_brokers"] else 0
+        return (len(starts) == 5 + bounces and len(signals) == bounces
+                and sum(event["event"] == "reassign_execute" for event in active) == 1
+                and any(event["event"] == "reassign_verify" for event in active))
     if test_name.startswith("consumer-bounce-"):
         return len(starts) == len(signals) == 18
-    if test_name == "consumer-failure":
+    if test_name.startswith(("static-consumer-bounce-", "dynamic-consumer-bounce-")):
+        return len(starts) == len(signals) == 13
+    if test_name.startswith("static-consumer-rejoin-"):
+        return len(starts) == 5 and len(signals) == 2
+    if test_name.startswith("static-fencing-"):
+        return sum(event["event"] == "start" and event["role"] == "consumer" for event in active) == sum(consumer_lifetimes(test_name))
+    if test_name == "broker-rolling-bounce":
+        return len(starts) == 13 and len(signals) == 10
+    if test_name.startswith("consumer-failure"):
         # The target owner stops first; the other two stop after recovery.
         return len(starts) == len(signals) == 3
     if is_replication(test_name) and TESTS[test_name][2]["failure_mode"].endswith("bounce"):
@@ -336,7 +411,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
     globals_config = {}
     if producer == "aiokafka":
         globals_config["VerifiableProducer"] = CLIENT_GLOBALS["VerifiableProducer"]
-    if consumer == "aiokafka":
+    if consumer == "aiokafka" and not is_console(test_name):
         globals_config["VerifiableConsumer"] = CLIENT_GLOBALS["VerifiableConsumer"]
     command = ["ducktape", "--cluster-file", "/results/cluster.json",
                "--results-root", "/results/ducktape", "--globals", json.dumps(globals_config),
@@ -354,7 +429,9 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                            image, stdout=subprocess.DEVNULL)
             created.append(worker)
 
-        docker.checked("run", "-d", "--init", "--network", network, "--name", driver,
+        console_bridge = ["--env", "PYTHONPATH=/suite/tests:/adapters/console_bridge"] if is_console(test_name) and consumer == "aiokafka" else []
+        docker.checked("run", "-d", "--init", "--network", network, "--name", driver, *console_bridge,
+                       "--mount", f"type=bind,src={ROOT / 'adapters'},dst=/adapters,readonly",
                        "--memory", "800m", "--memory-swap", "800m",
                        "--mount", f"type=bind,src={suite},dst=/suite,readonly",
                        "--mount", f"type=bind,src={directory},dst=/results",
@@ -469,15 +546,15 @@ def main():
         "kafka_suite_revision": suite_ref, "kafka_broker_image": args.broker_image,
         "aiokafka_revision": client_ref, "worker_image_id": docker.output("image", "inspect", "--format", "{{.Id}}", image),
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "adapter_sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-                           for file in sorted((ROOT / "adapters").glob("*.py"))},
+        "adapter_sha256": {str(file.relative_to(ROOT / "adapters")): hashlib.sha256(file.read_bytes()).hexdigest()
+                           for file in sorted((ROOT / "adapters").rglob("*.py"))},
         "docker_info": docker.output("info", "--format", "{{json .MemTotal}} {{json .NCPU}} {{json .Architecture}}"),
     })
     tests = TESTS if not args.test or "all" in args.test else dict.fromkeys(args.test)
     consumers = ["java", "aiokafka"] if args.consumer == "both" else [args.consumer]
     summary = []
     for test in tests:
-        producer_selection = args.producer or ("both" if is_replication(test) else "java")
+        producer_selection = args.producer or ("both" if is_replication(test) or is_console(test) else "java")
         producers = ["java", "aiokafka"] if producer_selection == "both" else [producer_selection]
         if TEST_CLIENT_COUNTS[test][0] == 0:
             producers = [None]

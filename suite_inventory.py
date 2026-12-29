@@ -35,8 +35,8 @@ def collect(args):
         "aiokafka_revision": client_ref,
         "kafka_broker_image": args.broker_image,
         "worker_image_id": docker.output("image", "inspect", "--format", "{{.Id}}", image),
-        "adapter_sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
-                           for file in sorted((ROOT / "adapters").glob("*.py"))},
+        "adapter_sha256": {str(file.relative_to(ROOT / "adapters")): hashlib.sha256(file.read_bytes()).hexdigest()
+                           for file in sorted((ROOT / "adapters").rglob("*.py"))},
     }
     write_json(directory / "inputs.json", inputs)
     with (directory / "collection.log").open("w") as log:
