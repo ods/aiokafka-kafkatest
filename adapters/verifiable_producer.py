@@ -26,7 +26,10 @@ def parse_args():
     parser.add_argument("--acks", choices=["1", "-1", "all"], default="-1")
     parser.add_argument("--value-prefix", type=int)
     parser.add_argument("--repeating-keys", type=int)
+    parser.add_argument("--message-create-time", type=int)
     args = parser.parse_args()
+    if args.message_create_time is not None and args.message_create_time < 0:
+        parser.error("--message-create-time must be nonnegative")
     if args.max_messages < -1:
         parser.error("--max-messages must be -1 or nonnegative")
     if args.throughput != -1 and args.throughput <= 0:
@@ -110,15 +113,22 @@ async def produce(args):
     producer = AIOKafkaProducer(**args.producer_options)
     pending = set()
     number = 0
+    start_time = loop.time()
+    timestamp = args.message_create_time
     try:
         await producer.start()
-        emit("startup_complete", client="aiokafka", role="producer", version=aiokafka.__version__)
+        emit("startup_complete", client="aiokafka", role="producer", version=aiokafka.__version__,
+             message_create_time=args.message_create_time)
         next_send = loop.time()
         while not stop.is_set() and (args.max_messages == -1 or number < args.max_messages):
             value = str(number) if args.value_prefix is None else f"{args.value_prefix}.{number}"
             key = None if args.repeating_keys is None else str(number % args.repeating_keys)
             try:
-                delivery = await producer.send(args.topic, value=value.encode(), key=None if key is None else key.encode())
+                delivery = await producer.send(args.topic, value=value.encode(), key=None if key is None else key.encode(),
+                                               timestamp_ms=timestamp)
+                if timestamp is not None:
+                    # Match the upstream VerifiableProducer timestamp progression.
+                    timestamp += int((loop.time() - start_time) * 1000)
             except Exception as exc:
                 send_error(emit, args.topic, key, value, exc)
             else:
