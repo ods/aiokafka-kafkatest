@@ -163,16 +163,16 @@ On 2026-12-29, Kafka 4.1.1 and the pinned aiokafka revision were used for 14 add
 | `consumer-failure-auto-commit` | PASS | PASS |
 | `broker-failure-clean-auto-commit` | PASS | PASS |
 | `broker-failure-hard-auto-commit` | PASS | PASS |
-| `broker-rolling-bounce` | PASS | FAIL (first run) |
+| `broker-rolling-bounce` | PASS | FAIL (both runs) |
 | `static-consumer-bounce-all` | PASS | PASS |
 | `static-consumer-bounce-rolling` | PASS | PASS |
 | `dynamic-consumer-bounce-all` | PASS | PASS |
 | `dynamic-consumer-bounce-rolling` | PASS | PASS |
 | `static-consumer-rejoin-all` | PASS | PASS |
 | `static-consumer-rejoin-rolling` | PASS | PASS |
-| `static-fencing-1-stable` | PASS | FAIL |
+| `static-fencing-1-stable` | PASS | FAIL / PASS |
 | `static-fencing-1-all` | PASS | PASS |
-| `static-fencing-2-stable` | PASS | FAIL |
+| `static-fencing-2-stable` | PASS | FAIL (both runs) |
 | `static-fencing-2-all` | PASS | PASS |
 
 ### Native automatic commits and coordinator migration
@@ -188,6 +188,28 @@ Both static rejoin tests passed with six complete consumer lifetimes and two bro
 **Static instance fencing in a stable group.** The one-conflict case timed out waiting for the conflict consumer to join. Its original consumer received `UnknownMemberIdError` during an offset commit and attempted to rejoin. The new claimant was then fenced and stopped, whereas the upstream classic-group assertion expects the original consumer to stop. The two-conflict case timed out waiting for the two original fenced consumers to stop, and only one native fencing exception was recorded. Both simultaneous-start variants passed with exactly the expected number of native fencing errors.
 
 A likely protocol-level explanation for the stable fencing failures is that the pinned aiokafka client uses heartbeat request versions 0–1 and offset commit versions 2–3, which omit `group.instance.id`. Its join and sync paths handle static membership and fencing, but its offset-commit `UnknownMemberIdError` path resets the generation and attempts another join. The observed original/new member identities and broker responses are retained in the upstream logs and independent event files. This is a source-based diagnosis, and the tests do not alter or patch the aiokafka client to work around it.
+
+### Isolated reproduction
+
+The three failures were rerun sequentially with a temporary macOS idle-sleep assertion. The maximum resource-sampling gap was 4.19 seconds for rolling broker restarts and 4.09 seconds for both static fencing cases. All test workers were cleaned up successfully.
+
+| Profile | Isolated result | Evidence |
+| --- | --- | --- |
+| `broker-rolling-bounce` | FAIL | All ten broker restarts completed, then the upstream assertion reported nine unexpected rebalances. |
+| `static-fencing-1-stable` | PASS | The original consumer with the conflicting instance ID received a fencing error and stopped. |
+| `static-fencing-2-stable` | FAIL | Upstream again timed out waiting for both original consumers to stop. Only one native fencing event occurred. |
+
+For rolling broker restarts, all three consumers migrated between coordinators, consumed 69,939 records and successfully committed 18,473 times. Their logs contained six heartbeat session expiration messages and 529 metadata update failures. The broker coordinator logs independently show member removals due to heartbeat expiry and subsequent group generations, reaching generation 10 before teardown. The observed unexpected rebalances are real broker-side rebalances. The 10-second native aiokafka session timeout remains a configuration difference from the 45-second Java default.
+
+For two-conflict static fencing, the original consumer for instance 1 stopped with a fencing error. The original and conflicting consumer for instance 2 remained alive and recorded 22 and 21 assignments, respectively. The actual broker coordinator log recorded three replacements of instance 1 and 42 replacements of instance 2 by joins using an unknown member ID. This demonstrates repeated static membership replacement while the existing group is supposed to remain stable. The single-conflict isolated pass also involved three replacements of instance 1 before the original consumer was fenced. Its initial failure and subsequent pass demonstrate timing-dependent behavior; both outcomes are retained.
+
+The isolated results are retained in `results/20261229T185256Z-8ec9ba/`. No changes were made to the upstream test source or aiokafka client under test.
+
+### Rolling broker recovery with equal session timeouts
+
+A separate diagnostic used `--aiokafka-session-timeout-ms 45000` to match Java's default 45-second timeout. The unchanged upstream rolling-broker test passed all ten restarts with zero unexpected rebalances. Each of the three consumers discovered coordinators in the sequence `1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1`. They consumed 65,024 records and successfully committed 17,133 times. The independent logs contained zero heartbeat expiration messages despite 170 metadata update failures. The peak sampled memory was 1,463.4 MiB and the maximum resource-sampling gap was 4.24 seconds.
+
+The longer session timeout allowed the group to survive the observed recovery delays in this run. The two native-default failures and the diagnostic pass are separate results. This demonstrates sensitivity to session timeout under broker rolling restarts, while one passing matched-timeout attempt leaves the risk of metadata recovery failures open. The selected timeout is recorded in the invocation, run inputs and result. The upstream assertions and the pinned client remain unchanged. The diagnostic result is retained in `results/20261229T185907Z-c8c538/`.
 
 Local evidence (ignored by Git):
 
@@ -213,6 +235,8 @@ Both outstanding producer-isolation cases passed in sequential clusters on resum
 
 The zero-offset retry had a 136.25-second resource-sampling gap after the main producer stopped, corresponding to 134 seconds of macOS idle sleep. Its upstream delivery assertions and fault checks passed. A temporary `caffeinate -i` assertion was used for the remainder of the run. The retained-offset case's maximum sampling gap was 4.19 seconds and its peak sampled container memory was 3,618.4 MiB. The two results are retained in `results/20261229T184550Z-69e05a/`.
 
+An uninterrupted repeat of the zero-offset case also passed with `caffeinate -i` active throughout. The aiokafka producer acknowledged 12,924 records with zero send errors and the Java consumer read 13,031 records, including permitted duplicates. The test recorded both broker restart faults and successful reassignment verification. Peak sampled memory was 3,368.2 MiB and the maximum resource-sampling gap was 4.13 seconds. The passing result is retained in `results/20261229T190159Z-a70f8a/`.
+
 ### Inventory and resource results at the pause point
 
 The refreshed inventory contains the same 1,028 upstream cases and 3,564 matrix entries with unchanged applicability counts, including 114 runner-configured entries across 29 profiles. The selector returned 57 consumer-target entries across 11 upstream methods with at most ten workers. All 42 completed executions from this slice were rechecked with the final participation, fault and applicable console-delivery checks. There were 39 passes and three upstream failures; the separate interrupted reassignment is excluded from that count. Fourteen local regression checks passed. The highest sampled memory for a single case was 3,921.5 MiB (about 3.83 GiB), for Java retained-offset reassignment with broker restarts. Multiple clusters ran concurrently during part of the validation; these are per-case memory measurements.
@@ -224,3 +248,7 @@ Additional local evidence (ignored by Git):
 - `results/20261229T181930Z-2102cf/` — Java producer and aiokafka console consumer runs.
 - `results/20261229T182915Z-9e3e4b/`, `results/20261229T183050Z-ffafd3/` — aiokafka producer and Java console consumer runs, including the interrupted case.
 - `results/20261229T183039Z-inventory-b2ba94/` — updated full inventory and collection evidence.
+
+### Validation after resumption
+
+Seven additional real-broker executions completed after resumption, comprising five passes and two upstream failures. This includes the separately configured rolling-broker diagnostic and the uninterrupted reassignment repeat. Across all milestones, 74 default combinations and two additional group workload-producer combinations have completed a run, out of 114 runner-configured entries. Of the 74 default combinations, 72 have passed at least once under the original configuration. The two remaining default combinations are the rolling-broker and two-conflict stable fencing cases. The single-conflict stable fencing case includes both a failure and a pass. These counts describe the configured subset of the full inventory and preserve the individual run outcomes. Fourteen local regression checks passed after the runner's diagnostic option was added.

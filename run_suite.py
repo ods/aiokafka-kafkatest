@@ -464,7 +464,8 @@ def max_resource_sample_gap_seconds(directory):
     return round(max(((later - earlier).total_seconds() for earlier, later in zip(times, times[1:])), default=0), 2)
 
 
-def run_case(docker, image, suite, test_name, producer, consumer, result_root, timeout):
+def run_case(docker, image, suite, test_name, producer, consumer, result_root, timeout,
+             aiokafka_session_timeout_ms=None):
     test_path, node_count, parameters = TESTS[test_name]
     case_name = f"{test_name}-{producer}-{consumer}" if producer else f"{test_name}-{consumer}"
     directory = result_root / case_name
@@ -482,7 +483,9 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
     if producer == "aiokafka":
         globals_config["VerifiableProducer"] = CLIENT_GLOBALS["VerifiableProducer"]
     if consumer == "aiokafka" and not is_console(test_name):
-        globals_config["VerifiableConsumer"] = CLIENT_GLOBALS["VerifiableConsumer"]
+        globals_config["VerifiableConsumer"] = CLIENT_GLOBALS["VerifiableConsumer"].copy()
+        if aiokafka_session_timeout_ms is not None:
+            globals_config["VerifiableConsumer"]["exec_cmd"] += f" --session-timeout {aiokafka_session_timeout_ms}"
     command = ["ducktape", "--cluster-file", "/results/cluster.json",
                "--results-root", "/results/ducktape", "--globals", json.dumps(globals_config),
                "--parameters", json.dumps(parameters),
@@ -580,6 +583,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         elif status == "ducktape_failed" and upstream is None:
             status = "infrastructure_error"
         result = {"test": test_name, "client": consumer, "producer": producer, "consumer": consumer, "status": status,
+                  "aiokafka_session_timeout_ms": aiokafka_session_timeout_ms if consumer == "aiokafka" else None,
                   "ducktape_exit_code": returncode, "duration_seconds": round(time.monotonic() - started, 2),
                   "upstream": upstream, "adapter_evidence": evidence,
                   "fault_evidence": fault_evidence,
@@ -603,10 +607,18 @@ def main():
     parser.add_argument("--consumer", "--client", choices=["java", "aiokafka", "both"], default="both")
     parser.add_argument("--producer", choices=["java", "aiokafka", "both"],
                         help="default: both for replication/reassignment, Java for group; smoke uses no producer")
+    parser.add_argument("--aiokafka-session-timeout-ms", type=int,
+                        help="diagnostic session timeout for aiokafka VerifiableConsumer; upstream explicit settings take precedence")
     parser.add_argument("--timeout", type=int, default=600, help="per-case timeout in seconds")
     args = parser.parse_args()
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
+    tests = TESTS if not args.test or "all" in args.test else dict.fromkeys(args.test)
+    if args.aiokafka_session_timeout_ms is not None:
+        if args.aiokafka_session_timeout_ms <= 0:
+            parser.error("--aiokafka-session-timeout-ms must be positive")
+        if args.consumer == "java" or any(is_console(test) for test in tests):
+            parser.error("--aiokafka-session-timeout-ms requires aiokafka VerifiableConsumer profiles")
     WORK.mkdir(exist_ok=True)
     suite = args.suite_dir.resolve()
     suite_ref = prepare_suite(suite, args.suite_ref)
@@ -618,12 +630,12 @@ def main():
     write_json(result_root / "inputs.json", {
         "kafka_suite_revision": suite_ref, "kafka_broker_image": args.broker_image,
         "aiokafka_revision": client_ref, "worker_image_id": docker.output("image", "inspect", "--format", "{{.Id}}", image),
+        "aiokafka_session_timeout_ms": args.aiokafka_session_timeout_ms,
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "adapter_sha256": {str(file.relative_to(ROOT / "adapters")): hashlib.sha256(file.read_bytes()).hexdigest()
                            for file in sorted((ROOT / "adapters").rglob("*.py"))},
         "docker_info": docker.output("info", "--format", "{{json .MemTotal}} {{json .NCPU}} {{json .Architecture}}"),
     })
-    tests = TESTS if not args.test or "all" in args.test else dict.fromkeys(args.test)
     consumers = ["java", "aiokafka"] if args.consumer == "both" else [args.consumer]
     summary = []
     for test in tests:
@@ -633,7 +645,8 @@ def main():
             producers = [None]
         for producer in producers:
             for consumer in consumers:
-                summary.append(run_case(docker, image, suite, test, producer, consumer, result_root, args.timeout))
+                summary.append(run_case(docker, image, suite, test, producer, consumer, result_root, args.timeout,
+                                        args.aiokafka_session_timeout_ms))
                 write_json(result_root / "summary.json", summary)
     return 0 if all(case["status"] == "passed" and not case["cleanup_errors"] for case in summary) else 1
 

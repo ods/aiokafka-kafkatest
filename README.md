@@ -92,6 +92,15 @@ python3 run_suite.py --aiokafka-source ../aiokafka --test static-fencing-1-stabl
 
 The upstream validation failures discovered in milestone 4 are retained with their original failure summaries and logs. See [VALIDATION.md](VALIDATION.md) for the observed differences.
 
+For a diagnostic comparison of rolling broker recovery with Java's 45-second default session timeout, run:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka --test broker-rolling-bounce \
+  --producer java --consumer aiokafka --aiokafka-session-timeout-ms 45000
+```
+
+The optional diagnostic setting is recorded in the run inputs and per-case results. It applies to aiokafka VerifiableConsumer profiles and preserves explicit session timeouts supplied by the upstream scenario. The regular profiles continue to use their existing defaults.
+
 ## Full-suite inventory
 
 The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
