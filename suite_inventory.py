@@ -29,6 +29,7 @@ def collect(args):
         "kafka_suite_revision": suite_ref,
         "suite_checkout": str(suite),
         "aiokafka_source": str(args.aiokafka_source.resolve()),
+        "runner_sha256": hashlib.sha256((ROOT / "run_suite.py").read_bytes()).hexdigest(),
         "classifier_sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
                               for file in sorted((ROOT / "inventory").glob("*.py"))},
         "aiokafka_revision": client_ref,
