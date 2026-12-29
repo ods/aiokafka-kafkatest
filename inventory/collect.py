@@ -49,13 +49,15 @@ def collect(root):
         defaults = {name: parameter.default for name, parameter in inspect.signature(context.function).parameters.items()
                     if parameter.default is not inspect.Parameter.empty}
         effective = {**defaults, **parameters}
+        source = inspect.unwrap(context.function)
         cases.append({
             "upstream_test_id": context.test_id,
             "symbol": f"{path}::{context.cls_name}.{context.function_name}",
             "parameters": context.injected_args,
             "effective_parameters": effective,
             "tuple_parameters": sorted(name for name, value in parameters.items() if isinstance(value, tuple)),
-            "source_line": inspect.getsourcelines(inspect.unwrap(context.function))[1],
+            "source_file": Path(inspect.getsourcefile(source)).relative_to(root.parent.parent.parent).as_posix(),
+            "source_line": inspect.getsourcelines(source)[1],
             "cluster_spec": json.loads(str(context.expected_cluster_spec))
                             if context.expected_cluster_spec is not None else None,
             "workers": context.expected_num_nodes,
@@ -65,7 +67,14 @@ def collect(root):
     files = sorted(Path(file).relative_to(root).as_posix()
                    for file in loader._find_test_files(str(root)))
     populated = {case["symbol"].split("::")[0] for case in cases}
+    tests_root = root.parent.parent
+    other = {
+        "trogdor_task_specs": sorted(path.relative_to(tests_root).as_posix() for path in (tests_root / "spec").glob("*.json")),
+        "python_unit_checks": sorted(path.relative_to(tests_root).as_posix() for path in (tests_root / "unit").rglob("*.py")
+                                     if path.name != "__init__.py"),
+    }
     return {
+        "other_test_assets": other,
         "ducktape_version": importlib.metadata.version("ducktape"),
         "scope": "tests/kafkatest/tests",
         "cli_verified_count": len(cli_contexts),
