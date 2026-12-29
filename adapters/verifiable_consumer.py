@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import json
 import logging
 import signal
 from pathlib import Path
@@ -12,20 +11,14 @@ from aiokafka import AIOKafkaConsumer, ConsumerRebalanceListener
 from aiokafka.coordinator.assignors.range import RangePartitionAssignor
 from aiokafka.errors import KafkaError
 
+from event_writer import EventWriter
+
 
 RANGE_ASSIGNOR = "org.apache.kafka.clients.consumer.RangeAssignor"
 
 
-class EventWriter:
-    def __init__(self, path):
-        self.path = path
-
-    def __call__(self, name, **fields):
-        line = json.dumps({"name": name, **fields})
-        print(line, flush=True)
-        if self.path is not None:
-            with self.path.open("a") as events:
-                events.write(line + "\n")
+def decode_string(value):
+    return None if value is None else value.decode("utf-8", errors="replace")
 
 
 def partition_data(tp):
@@ -53,6 +46,7 @@ def parse_args():
     parser.add_argument("--topic", required=True)
     parser.add_argument("--group-id", required=True)
     parser.add_argument("--event-log", type=Path)
+    parser.add_argument("--verbose", action="store_true", help="emit each consumed record")
     parser.add_argument("--group-protocol", choices=["classic"], default="classic")
     parser.add_argument("--assignment-strategy", choices=[RANGE_ASSIGNOR], default=RANGE_ASSIGNOR)
     parser.add_argument("--reset-policy", choices=["earliest", "latest", "none"], default="earliest")
@@ -95,7 +89,7 @@ async def consume(args):
     remaining = args.max_messages
     try:
         await consumer.start()
-        emit("startup_complete", client="aiokafka", version=aiokafka.__version__)
+        emit("startup_complete", client="aiokafka", role="consumer", version=aiokafka.__version__)
         consumer.subscribe([args.topic], listener=RebalanceEvents(commit_lock, emit))
 
         while not stop.is_set() and remaining != 0:
@@ -112,6 +106,10 @@ async def consume(args):
                 for tp, records in batches.items():
                     if not records:
                         continue
+                    if args.verbose:
+                        for record in records:
+                            emit("record_data", **partition_data(tp), offset=record.offset,
+                                 key=decode_string(record.key), value=decode_string(record.value))
                     offsets[tp] = records[-1].offset + 1
                     count += len(records)
                     summaries.append({
