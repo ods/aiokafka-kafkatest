@@ -29,14 +29,27 @@ TESTS = {
         7,
         {"metadata_quorum": "ISOLATED_KRAFT", "group_protocol": "classic"},
     ),
+    "replication": (
+        "core/replication_test.py::ReplicationTest.test_replication_with_broker_failure",
+        7,
+        {"metadata_quorum": "ISOLATED_KRAFT", "failure_mode": "clean_shutdown",
+         "broker_type": "leader", "security_protocol": "PLAINTEXT", "enable_idempotence": True},
+    ),
 }
+TEST_CLIENT_COUNTS = {"smoke": (0, 1), "group": (1, 3), "replication": (1, 1)}
 CLIENT_GLOBALS = {
     "VerifiableConsumer": {
         "class": "kafkatest.services.verifiable_client.VerifiableClientApp",
-        "exec_cmd": "python3 -u /adapters/verifiable_consumer.py --event-log /home/ducker/aiokafka-events.jsonl",
+        "exec_cmd": "python3 -u /adapters/verifiable_consumer.py --event-log /home/ducker/aiokafka-consumer-events.jsonl",
         "pids": "pgrep -f '^python3 -u /adapters/verifiable_consumer.py '",
         "kill_signal": 15,
-    }
+    },
+    "VerifiableProducer": {
+        "class": "kafkatest.services.verifiable_client.VerifiableClientApp",
+        "exec_cmd": "python3 -u /adapters/verifiable_producer.py --event-log /home/ducker/aiokafka-producer-events.jsonl",
+        "pids": "pgrep -f '^python3 -u /adapters/verifiable_producer.py '",
+        "kill_signal": 15,
+    },
 }
 
 
@@ -131,8 +144,9 @@ def collect_worker_logs(docker, workers, directory):
     for worker in workers:
         with (directory / f"{worker}.container.log").open("w") as log:
             docker.run("logs", worker, stdout=log, stderr=subprocess.STDOUT)
-        docker.run("cp", f"{worker}:/home/ducker/aiokafka-events.jsonl",
-                   str(directory / f"{worker}.events.jsonl"), capture_output=True)
+        for role in ("producer", "consumer"):
+            docker.run("cp", f"{worker}:/home/ducker/aiokafka-{role}-events.jsonl",
+                       str(directory / f"{worker}.{role}.events.jsonl"), capture_output=True)
 
 
 def read_upstream_result(directory, test_path, parameters):
@@ -153,15 +167,43 @@ def read_upstream_result(directory, test_path, parameters):
             "duration_seconds": test["run_time_seconds"]}
 
 
-def read_adapter_evidence(directory):
-    events = [json.loads(line) for file in directory.glob("*.events.jsonl")
+def read_adapter_evidence(directory, role):
+    events = [json.loads(line) for file in directory.glob(f"*.{role}.events.jsonl")
               for line in file.read_text().splitlines()]
-    return {
-        "started": sum(event.get("name") == "startup_complete" and event.get("client") == "aiokafka" for event in events),
+    evidence = {
+        "started": sum(event.get("name") == "startup_complete" and event.get("client") == "aiokafka"
+                       and event.get("role") == role for event in events),
         "stopped": sum(event.get("name") == "shutdown_complete" for event in events),
-        "records_consumed": sum(event["count"] for event in events if event.get("name") == "records_consumed"),
-        "successful_commits": sum(event.get("name") == "offsets_committed" and bool(event.get("success")) for event in events),
     }
+    if role == "producer":
+        evidence.update(
+            records_acked=sum(event.get("name") == "producer_send_success" for event in events),
+            send_errors=sum(event.get("name") == "producer_send_error" for event in events),
+        )
+    else:
+        evidence.update(
+            records_consumed=sum(event["count"] for event in events if event.get("name") == "records_consumed"),
+            record_events=sum(event.get("name") == "record_data" for event in events),
+            successful_commits=sum(event.get("name") == "offsets_committed" and bool(event.get("success")) for event in events),
+        )
+    return evidence
+
+
+def verified_participation(test_name, evidence):
+    producer_count, consumer_count = TEST_CLIENT_COUNTS[test_name]
+    producer = evidence.get("producer")
+    if producer is not None:
+        if producer["started"] != producer_count or producer["stopped"] != producer_count or not producer["records_acked"]:
+            return False
+    consumer = evidence.get("consumer")
+    if consumer is not None:
+        if consumer["started"] != consumer_count or consumer["stopped"] != consumer_count:
+            return False
+        if test_name != "smoke" and not (consumer["records_consumed"] and consumer["successful_commits"]):
+            return False
+        if test_name == "replication" and consumer["record_events"] != consumer["records_consumed"]:
+            return False
+    return True
 
 
 def peak_memory_mib(directory):
@@ -182,9 +224,10 @@ def peak_memory_mib(directory):
     return round(peak, 1) if peak else None
 
 
-def run_case(docker, image, suite, test_name, client, result_root, timeout):
+def run_case(docker, image, suite, test_name, producer, consumer, result_root, timeout):
     test_path, node_count, parameters = TESTS[test_name]
-    directory = result_root / f"{test_name}-{client}"
+    case_name = f"{test_name}-{producer}-{consumer}" if producer else f"{test_name}-{consumer}"
+    directory = result_root / case_name
     directory.mkdir()
     prefix = f"aiokafka-poc-{uuid.uuid4().hex[:10]}"
     network = prefix
@@ -195,13 +238,17 @@ def run_case(docker, image, suite, test_name, client, result_root, timeout):
     started = time.monotonic()
     status, returncode = "infrastructure_error", None
     cluster_file(directory / "cluster.json", workers)
-    globals_config = CLIENT_GLOBALS if client == "aiokafka" else {}
+    globals_config = {}
+    if producer == "aiokafka":
+        globals_config["VerifiableProducer"] = CLIENT_GLOBALS["VerifiableProducer"]
+    if consumer == "aiokafka":
+        globals_config["VerifiableConsumer"] = CLIENT_GLOBALS["VerifiableConsumer"]
     command = ["ducktape", "--cluster-file", "/results/cluster.json",
                "--results-root", "/results/ducktape", "--globals", json.dumps(globals_config),
                "--parameters", json.dumps(parameters),
                f"/suite/tests/kafkatest/tests/{test_path}"]
     write_json(directory / "command.json", command)
-    print(f"Running {test_name} with {client} ({node_count} workers); {directory}", flush=True)
+    print(f"Running {case_name} ({node_count} workers); {directory}", flush=True)
     try:
         docker.checked("network", "create", network, stdout=subprocess.DEVNULL)
         network_created = True
@@ -270,11 +317,12 @@ def run_case(docker, image, suite, test_name, client, result_root, timeout):
                 docker.checked(*cleanup_command, capture_output=True, timeout=15)
             except (OSError, subprocess.SubprocessError) as exc:
                 cleanup_errors.append(str(exc))
-        upstream, evidence = None, None
+        upstream, evidence = None, {}
         try:
             upstream = read_upstream_result(directory, test_path, parameters)
-            if client == "aiokafka":
-                evidence = read_adapter_evidence(directory)
+            for role, client in (("producer", producer), ("consumer", consumer)):
+                if client == "aiokafka":
+                    evidence[role] = read_adapter_evidence(directory, role)
         except (OSError, ValueError, KeyError) as exc:
             (directory / "evidence-error.txt").write_text(f"{exc}\n")
             if status == "passed":
@@ -282,15 +330,11 @@ def run_case(docker, image, suite, test_name, client, result_root, timeout):
         if status == "passed":
             if upstream is None or upstream["status"] != "PASS":
                 status = "inconclusive"
-            elif evidence is not None:
-                expected_consumers = 3 if test_name == "group" else 1
-                if evidence["started"] != expected_consumers or evidence["stopped"] != expected_consumers:
-                    status = "inconclusive"
-                elif test_name == "group" and not (evidence["records_consumed"] and evidence["successful_commits"]):
-                    status = "inconclusive"
+            elif not verified_participation(test_name, evidence):
+                status = "inconclusive"
         elif status == "ducktape_failed" and upstream is None:
             status = "infrastructure_error"
-        result = {"test": test_name, "client": client, "status": status,
+        result = {"test": test_name, "client": consumer, "producer": producer, "consumer": consumer, "status": status,
                   "ducktape_exit_code": returncode, "duration_seconds": round(time.monotonic() - started, 2),
                   "upstream": upstream, "adapter_evidence": evidence,
                   "peak_sampled_container_memory_mib": peak_memory_mib(directory),
@@ -308,7 +352,9 @@ def main():
     parser.add_argument("--suite-ref", default=SUITE_REF)
     parser.add_argument("--broker-image", default=BROKER_IMAGE)
     parser.add_argument("--test", choices=[*TESTS, "all"], default="all")
-    parser.add_argument("--client", choices=["java", "aiokafka", "both"], default="both")
+    parser.add_argument("--consumer", "--client", choices=["java", "aiokafka", "both"], default="both")
+    parser.add_argument("--producer", choices=["java", "aiokafka", "both"],
+                        help="default: both for replication, Java for group; smoke uses no producer")
     parser.add_argument("--timeout", type=int, default=600, help="per-case timeout in seconds")
     args = parser.parse_args()
     if args.timeout <= 0:
@@ -324,16 +370,22 @@ def main():
     write_json(result_root / "inputs.json", {
         "kafka_suite_revision": suite_ref, "kafka_broker_image": args.broker_image,
         "aiokafka_revision": client_ref, "worker_image_id": docker.output("image", "inspect", "--format", "{{.Id}}", image),
-        "adapter_sha256": hashlib.sha256((ROOT / "adapters/verifiable_consumer.py").read_bytes()).hexdigest(),
+        "adapter_sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+                           for file in sorted((ROOT / "adapters").glob("*.py"))},
         "docker_info": docker.output("info", "--format", "{{json .MemTotal}} {{json .NCPU}} {{json .Architecture}}"),
     })
     tests = TESTS if args.test == "all" else [args.test]
-    clients = ["java", "aiokafka"] if args.client == "both" else [args.client]
+    consumers = ["java", "aiokafka"] if args.consumer == "both" else [args.consumer]
     summary = []
     for test in tests:
-        for client in clients:
-            summary.append(run_case(docker, image, suite, test, client, result_root, args.timeout))
-            write_json(result_root / "summary.json", summary)
+        producer_selection = args.producer or ("both" if test == "replication" else "java")
+        producers = ["java", "aiokafka"] if producer_selection == "both" else [producer_selection]
+        if TEST_CLIENT_COUNTS[test][0] == 0:
+            producers = [None]
+        for producer in producers:
+            for consumer in consumers:
+                summary.append(run_case(docker, image, suite, test, producer, consumer, result_root, args.timeout))
+                write_json(result_root / "summary.json", summary)
     return 0 if all(case["status"] == "passed" and not case["cleanup_errors"] for case in summary) else 1
 
 
