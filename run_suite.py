@@ -224,13 +224,19 @@ def cluster_file(path, workers):
     write_json(path, {"nodes": nodes})
 
 
-def collect_worker_logs(docker, workers, directory):
+def collect_worker_logs(docker, workers, directory, console=False):
+    console_workers = {event["worker"] for event in read_fault_evidence(directory)
+                       if event["event"] == "start" and event["role"] == "consumer"} if console else set()
     for worker in workers:
         with (directory / f"{worker}.container.log").open("w") as log:
             docker.run("logs", worker, stdout=log, stderr=subprocess.STDOUT)
         for role in ("producer", "consumer"):
             docker.run("cp", f"{worker}:/home/ducker/aiokafka-{role}-events.jsonl",
                        str(directory / f"{worker}.{role}.events.jsonl"), capture_output=True)
+        if worker in console_workers:
+            for stream in ("stdout", "stderr"):
+                docker.run("cp", f"{worker}:/mnt/console_consumer/console_consumer.{stream}",
+                           str(directory / f"{worker}.console.{stream}"), capture_output=True)
 
 
 def read_upstream_result(directory, test_path, parameters):
@@ -372,6 +378,9 @@ def read_fault_evidence(directory):
                                ("Verifying partition reassignment...", "reassign_verify")):
             if message in line:
                 events.append({"event": event, "role": "kafka", "teardown": teardown, "log": line})
+        if match := re.search(r"Number of (acked|consumed) records: (\d+)$", line):
+            events.append({"event": "delivery_count", "role": "producer" if match[1] == "acked" else "consumer",
+                           "count": int(match[2]), "teardown": teardown, "log": line})
         if match := kill.search(line):
             worker, sig, pid = match.groups()
             events.append({"event": "signal", "role": roles.get(worker, "other"), "worker": worker,
@@ -412,6 +421,21 @@ def verified_faults(test_name, events):
     if is_replication(test_name) and TESTS[test_name][2]["failure_mode"].endswith("bounce"):
         return len(starts) == 9 and len(signals) == 5
     return len(signals) == 1
+
+
+def verified_console_delivery(test_name, evidence, events):
+    if not is_console(test_name):
+        return True
+    counts = {event["role"]: event["count"] for event in events if event["event"] == "delivery_count"}
+    if not counts.get("producer") or not counts.get("consumer"):
+        return False
+    if "producer" in evidence:
+        main_acked = sum(worker["records_acked"] for worker in evidence["producer"]["workers"].values() if not worker["seed"])
+        if main_acked != counts["producer"]:
+            return False
+    if "consumer" in evidence and evidence["consumer"]["records_consumed"] != counts["consumer"]:
+        return False
+    return True
 
 
 def peak_memory_mib(directory):
@@ -515,7 +539,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         print(f"Infrastructure error: {exc}", flush=True)
     finally:
         try:
-            collect_worker_logs(docker, [worker for worker in workers if worker in created], directory)
+            collect_worker_logs(docker, [worker for worker in workers if worker in created], directory,
+                                console=is_console(test_name))
         except (OSError, subprocess.SubprocessError) as exc:
             (directory / "log-collection-error.txt").write_text(f"{exc}\n")
         cleanup_errors = []
@@ -541,7 +566,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         if status == "passed":
             if upstream is None or upstream["status"] != "PASS":
                 status = "inconclusive"
-            elif not verified_participation(test_name, evidence) or not verified_faults(test_name, fault_evidence):
+            elif not (verified_participation(test_name, evidence) and verified_faults(test_name, fault_evidence)
+                      and verified_console_delivery(test_name, evidence, fault_evidence)):
                 status = "inconclusive"
         elif status == "ducktape_failed" and upstream is None:
             status = "infrastructure_error"
