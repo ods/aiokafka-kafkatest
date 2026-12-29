@@ -255,10 +255,11 @@ def verified_participation(test_name, evidence):
 def read_signal_trace(directory):
     """Retain the upstream SSH signal commands, including final cleanup."""
     logs = [file for file in (directory / "ducktape").glob("**/test_log.debug")
-            if not any(parent.is_symlink() for parent in file.parents)]
+            if not any((directory / parent).is_symlink()
+                       for parent in file.relative_to(directory).parents)]
     if len(logs) != 1:
         return []
-    pattern = re.compile(r"Running ssh command: kill -(\d+) (\d+)\s*$")
+    pattern = re.compile(r"Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
     return [line for line in logs[0].read_text(errors="replace").splitlines() if pattern.search(line)]
 
 
