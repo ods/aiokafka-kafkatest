@@ -9,6 +9,7 @@ from inventory.rules import FILES, METHODS, Role, Scenario
 from run_poc import BROKER_IMAGE, SUITE_REF, TESTS
 
 REVIEWED_SUITE = "be816b82d25370ceac697ccf7c88cea873e9b4e3"
+REVIEWED_SUITES = {REVIEWED_SUITE, "13f70256db3c994c590e5d262a7cc50b9e973204"}
 REVIEWED_CLIENT = "b307235066732c28d3a0a09e4c710837575832fc"
 ADAPTERS = {"VerifiableProducer", "VerifiableConsumer"}
 STATUSES = ("applicable", "unsupported", "unaffected", "needs_review")
@@ -28,12 +29,15 @@ def block(role, status, reason, *capabilities):
 def scenario_roles(case, inputs):
     path, name = case["symbol"].split("::")
     method = name.split(".")[-1]
-    if inputs["kafka_suite_revision"] != REVIEWED_SUITE:
+    if inputs["kafka_suite_revision"] not in REVIEWED_SUITES:
         return Scenario("Unreviewed upstream revision", {"unknown": Role("unknown", applicability="needs_review",
                         reason="Review scenario and shared service implementation for this suite revision")})
-    return METHODS.get((path, method), FILES.get(path, Scenario("Unreviewed scenario", {
+    scenario = METHODS.get((path, method), FILES.get(path, Scenario("Unreviewed scenario", {
         "unknown": Role("unknown", applicability="needs_review", reason="No reviewed role mapping for this scenario")
     })))
+    if path == "sanity_checks/test_performance_services.py" and not case["effective_parameters"].get("use_share_groups"):
+        return replace(scenario, roles={name: role for name, role in scenario.roles.items() if name != "share_consumer"})
+    return scenario
 
 
 def role_requirements(case, role_name, role, inputs):
@@ -42,12 +46,12 @@ def role_requirements(case, role_name, role, inputs):
     params = case["effective_parameters"]
     if role.applicability == "unaffected":
         return role
-    if role_name in ("producer", "consumer", "bulk_producer", "round_trip"):
-        security = params.get("security_protocol", params.get("client_protocol"))
+    if role_name in ("producer", "consumer", "bulk_producer", "round_trip", "share_consumer"):
+        security = params.get("security_protocol", params.get("client_protocol", params.get("inter_broker_security_protocol")))
         if security and security != "PLAINTEXT":
             role = require(role, security.lower())
             if "SASL" in security:
-                role = require(role, f"sasl:{params.get('client_sasl_mechanism', 'scenario-specific')}")
+                role = require(role, f"sasl:{params.get('client_sasl_mechanism', params.get('sasl_mechanism', params.get('inter_broker_sasl_mechanism', 'scenario-specific')))}")
         if path == "core/security_rolling_upgrade_test.py":
             role = require(role, "security_listener_transition")
             if method == "test_rolling_upgrade_sasl_mechanism_phase_one":
@@ -56,10 +60,12 @@ def role_requirements(case, role_name, role, inputs):
                 role = require(role, "ssl")
         if params.get("new_client_sasl_mechanism"):
             role = require(role, f"sasl:{params['new_client_sasl_mechanism']}")
-    if role_name in ("producer", "consumer"):
+    if role_name in ("producer", "consumer", "round_trip", "share_consumer"):
         codecs = params.get("compression_types") or [params.get("compression_type")]
         role = require(role, *(f"compression:{codec}" for codec in codecs if codec))
     if role_name == "producer":
+        if str(params.get("acks")) == "0":
+            role = require(role, "acks_zero")
         if params.get("enable_idempotence") or "transactions" in path or path == "core/eligible_leader_replicas_test.py":
             role = require(role, "idempotent_produce")
         if path in ("core/reassign_partitions_test.py", "core/get_offset_shell_test.py", "streams/streams_standby_replica_test.py"):
@@ -95,6 +101,10 @@ def role_requirements(case, role_name, role, inputs):
         version = params.get(f"{role_name}_version")
         if version and not version.endswith("-SNAPSHOT"):
             role = block(role, "unaffected", f"The parameter requires the historical Java {role_name} release {version}", "historical_java_client")
+    if path == "sanity_checks/test_performance_services.py":
+        version = params.get("version")
+        if version and not version.endswith("-SNAPSHOT"):
+            role = block(role, "unaffected", f"The service sanity check requires historical Java tool version {version}", "historical_java_client")
     if path == "core/security_test.py" and params.get("security_protocol") == "SSL":
         role = block(role, "needs_review", "The scenario greps Java SSLHandshakeException client logs", "tls_hostname_validation")
     if path == "tools/replica_verification_test.py" and role_name == "producer":
@@ -162,6 +172,10 @@ def environment_requirements(case):
         requirements.add("kerberos")
     if path == "core/security_rolling_upgrade_test.py" and method == "test_rolling_upgrade_sasl_mechanism_phase_one":
         requirements.add("kerberos")
+    if path.startswith("benchmarks/"):
+        requirements.add("performance_workload")
+        if method != "test_end_to_end_latency":
+            requirements.add("large_record_volume")
     if path.startswith("streams/"):
         requirements.add("streams_test_applications")
     if path.startswith("connect/"):
@@ -185,7 +199,7 @@ def broker_requirements(case):
         "metadata_quorum": params.get("metadata_quorum"),
         "feature": features.get(path),
         "version_parameters": versions,
-        "controller_count_override": params.get("num_controllers"),
+        "controller_count_override": params.get("num_controllers", params.get("quorum_size")),
         "requires_historical_distributions": any(not version.endswith("-SNAPSHOT") for version in versions.values()),
         "requires_zookeeper": params.get("metadata_quorum") == "ZK",
         "feature_parameters": {key: params[key] for key in (
@@ -250,7 +264,7 @@ def classify(raw, inputs):
         raise ValueError("Missing or duplicate upstream cases in inventory")
     return {"schema_version": 1, "inputs": inputs, "scope": raw["scope"],
             "ducktape_version": raw["ducktape_version"], "cli_verified_count": raw["cli_verified_count"],
-            "reviewed_suite_revision": REVIEWED_SUITE, "reviewed_aiokafka_revision": REVIEWED_CLIENT,
+            "reviewed_suite_revisions": sorted(REVIEWED_SUITES), "reviewed_aiokafka_revision": REVIEWED_CLIENT,
             "files_without_cases": raw["files_without_cases"], "other_test_assets": raw.get("other_test_assets", {}), "cases": cases,
             "summary": summarize(cases)}
 
@@ -260,6 +274,7 @@ def summarize(cases):
     return {
         "cases": len(cases),
         "methods": len({case["symbol"] for case in cases}),
+        "by_suite_area": dict(Counter(case.get("suite_area", "tests") for case in cases)),
         "by_area": {area: dict(Counter(case["applicability"] for case in cases if case["symbol"].startswith(area + "/")))
                     for area in sorted({case["symbol"].split("/")[0] for case in cases})},
         "applicability": dict(Counter(case["applicability"] for case in cases)),

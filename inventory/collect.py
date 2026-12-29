@@ -2,6 +2,7 @@
 
 import argparse
 import importlib.metadata
+import hashlib
 import inspect
 import json
 import logging
@@ -44,7 +45,10 @@ def collect(root):
 
     cases = []
     for context in contexts:
-        path = Path(context.file).relative_to(root).as_posix()
+        relative = Path(context.file).relative_to(root)
+        area = relative.parts[0]
+        # Preserve the existing runner's relative symbols for main system tests.
+        path = relative.relative_to("tests").as_posix() if area == "tests" else relative.as_posix()
         parameters = context.injected_args or {}
         defaults = {name: parameter.default for name, parameter in inspect.signature(context.function).parameters.items()
                     if parameter.default is not inspect.Parameter.empty}
@@ -53,10 +57,14 @@ def collect(root):
         cases.append({
             "upstream_test_id": context.test_id,
             "symbol": f"{path}::{context.cls_name}.{context.function_name}",
+            "suite_area": area,
+            "test_file": (Path("tests/kafkatest") / relative).as_posix(),
+            "test_module_sha256": hashlib.sha256(Path(context.file).read_bytes()).hexdigest(),
+            "test_source_sha256": hashlib.sha256(inspect.getsource(source).encode()).hexdigest(),
             "parameters": context.injected_args,
             "effective_parameters": effective,
             "tuple_parameters": sorted(name for name, value in parameters.items() if isinstance(value, tuple)),
-            "source_file": Path(inspect.getsourcefile(source)).relative_to(root.parent.parent.parent).as_posix(),
+            "source_file": Path(inspect.getsourcefile(source)).relative_to(root.parent.parent).as_posix(),
             "source_line": inspect.getsourcelines(source)[1],
             "cluster_spec": json.loads(str(context.expected_cluster_spec))
                             if context.expected_cluster_spec is not None else None,
@@ -66,8 +74,8 @@ def collect(root):
         })
     files = sorted(Path(file).relative_to(root).as_posix()
                    for file in loader._find_test_files(str(root)))
-    populated = {case["symbol"].split("::")[0] for case in cases}
-    tests_root = root.parent.parent
+    populated = {str(Path(case["test_file"]).relative_to("tests/kafkatest")) for case in cases}
+    tests_root = root.parent
     other = {
         "trogdor_task_specs": sorted(path.relative_to(tests_root).as_posix() for path in (tests_root / "spec").glob("*.json")),
         "python_unit_checks": sorted(path.relative_to(tests_root).as_posix() for path in (tests_root / "unit").rglob("*.py")
@@ -76,7 +84,7 @@ def collect(root):
     return {
         "other_test_assets": other,
         "ducktape_version": importlib.metadata.version("ducktape"),
-        "scope": "tests/kafkatest/tests",
+        "scope": "tests/kafkatest",
         "cli_verified_count": len(cli_contexts),
         "files_without_cases": sorted(set(files) - populated),
         "cases": cases,

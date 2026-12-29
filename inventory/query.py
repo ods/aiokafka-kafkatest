@@ -4,6 +4,8 @@
 def select(inventory, args):
     selected = []
     for case in inventory["cases"]:
+        if args.suite_area and case.get("suite_area", "tests") != args.suite_area:
+            continue
         if args.case and args.case not in case["case_id"]:
             continue
         if args.applicability and case["applicability"] != args.applicability:
@@ -21,6 +23,7 @@ def select(inventory, args):
             if any(entry["clients"].get(role) != client for role, client in args.clients.items()):
                 continue
             item = {"case_id": case["case_id"], "symbol": case["symbol"], "upstream_test_id": case["upstream_test_id"],
+                    "test_file": case.get("test_file"), "suite_area": case.get("suite_area", "tests"),
                     "parameters": case["parameters"], "tuple_parameters": case["tuple_parameters"],
                     "workers": case["workers"], "cluster_spec": case["cluster_spec"],
                     "applicability": case["applicability"], "broker_requirements": case["broker_requirements"],
@@ -43,10 +46,10 @@ def compare(before, after):
     previous = {case["case_id"]: case for case in before["cases"]}
     current = {case["case_id"]: case for case in after["cases"]}
     changed = []
-    fields = ("effective_parameters", "cluster_spec", "workers", "ignored", "operation", "applicability", "roles",
+    fields = ("test_source_sha256", "test_module_sha256", "effective_parameters", "cluster_spec", "workers", "ignored", "operation", "applicability", "roles",
               "broker_requirements", "environment_requirements", "matrix")
     for case_id in sorted(previous.keys() & current.keys()):
-        differences = [field for field in fields if previous[case_id][field] != current[case_id][field]]
+        differences = [field for field in fields if previous[case_id].get(field) != current[case_id].get(field)]
         if differences:
             changed.append({"case_id": case_id, "fields": differences,
                             "before_applicability": previous[case_id]["applicability"],

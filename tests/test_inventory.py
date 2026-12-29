@@ -93,10 +93,30 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             inventory(case, case)
 
+    def test_benchmark_and_sanity_roles(self):
+        benchmark = collected("benchmarks/core/benchmark_test.py::Benchmark.test_producer_and_share_consumer",
+                              {"use_share_groups": True})
+        sanity = collected("sanity_checks/test_performance_services.py::PerformanceServiceTest.test_version",
+                           {"version": "2.1.1", "use_share_groups": False})
+        first, second = inventory(benchmark, sanity)["cases"]
+        self.assertEqual("applicable", first["roles"]["producer"]["applicability"])
+        self.assertEqual("unsupported", first["roles"]["consumer"]["applicability"])
+        self.assertIn("large_record_volume", first["environment_requirements"])
+        self.assertEqual("unaffected", second["applicability"])
+        self.assertNotIn("share_consumer", second["roles"])
+
+    def test_reviewed_previous_release_uses_same_roles_but_preserves_ignore(self):
+        case = collected("streams/streams_broker_bounce_test.py::StreamsBrokerBounceTest.test_broker_type_bounce_at_start",
+                         {"metadata_quorum": "COMBINED_KRAFT"}, ignored=True)
+        data = inventory(case, inputs={**INPUTS, "kafka_suite_revision": "13f70256db3c994c590e5d262a7cc50b9e973204"})
+        result = data["cases"][0]
+        self.assertEqual("unaffected", result["applicability"])
+        self.assertEqual("upstream_ignored", result["matrix"][0]["readiness"])
+
     def test_selector_and_comparison(self):
         case = upstream_case("group")
         data = inventory(upstream_case("smoke"), case)
-        args = argparse.Namespace(case="OffsetValidationTest", applicability="applicable", max_workers=7,
+        args = argparse.Namespace(suite_area="tests", case="OffsetValidationTest", applicability="applicable", max_workers=7,
                                   parameters={"group_protocol": "classic"}, clients={"producer": "aiokafka", "consumer": "java"},
                                   readiness="runner_configured", coverage="supporting")
         selection = select(data, args)

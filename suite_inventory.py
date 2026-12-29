@@ -43,7 +43,7 @@ def collect(args):
             "run", "--rm", "--network", "none", "--memory", "800m",
             "--mount", f"type=bind,src={suite},dst=/suite,readonly",
             "--mount", f"type=bind,src={ROOT / 'inventory'},dst=/inventory,readonly",
-            image, "python", "/inventory/collect.py", "/suite/tests/kafkatest/tests",
+            image, "python", "/inventory/collect.py", "/suite/tests/kafkatest",
             stdout=subprocess.PIPE, stderr=log, timeout=300)
     raw = json.loads(result.stdout)
     write_json(directory / "collection.json", raw)
@@ -74,6 +74,7 @@ def main():
     selector = commands.add_parser("select", help="select matrix entries from a saved inventory")
     selector.add_argument("inventory", type=Path)
     selector.add_argument("--case", help="substring of the case ID")
+    selector.add_argument("--suite-area", choices=("tests", "benchmarks", "sanity_checks"))
     selector.add_argument("--applicability", choices=STATUSES)
     selector.add_argument("--readiness", choices=("runner_configured", "runner_extension_needed", "adapter_needed",
                                                    "adapter_extension_needed", "unsupported", "needs_review", "upstream_ignored"))

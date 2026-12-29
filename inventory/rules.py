@@ -181,3 +181,37 @@ METHODS[("connect/connect_distributed_test.py", "test_exactly_once_source")] = s
     "Kafka Connect behavior", connect=CONNECT, consumer=supporting("ConsoleConsumer", "read_committed", "record_decoding"))
 METHODS[("connect/connect_distributed_test.py", "test_transformations")] = scenario(
     "Kafka Connect behavior", connect=CONNECT, consumer=supporting("ConsoleConsumer", "record_decoding", "record_timestamp"))
+
+# Kafka's docker/run_tests.sh defaults to the whole kafkatest package. These
+# service sanity checks and performance workloads are collected alongside the
+# main tests, even though their purpose and evidence differ.
+PERF_PRODUCER = Role("ProducerPerformanceService", capabilities=("throughput", "performance_statistics"))
+PERF_CONSUMER = Role("ConsumerPerformanceService", capabilities=("throughput", "performance_statistics"))
+PERF_SHARE = unsupported("ShareConsumerPerformanceService", "aiokafka lacks the share-group protocol", "share_group", "throughput")
+LATENCY = Role("EndToEndLatencyService", capabilities=("latency_statistics", "produce_consume"))
+PERF_SEED = supporting("ProducerPerformanceService", "throughput")
+
+FILES.update({
+    "sanity_checks/test_bounce.py": scenario("Verifiable producer delivery before and after a cluster restart", producer=VP),
+    "sanity_checks/test_console_consumer.py": scenario("Console consumer lifecycle and log capture",
+        consumer=Role("ConsoleConsumer", capabilities=("lifecycle", "log_capture"))),
+    "sanity_checks/test_console_share_consumer.py": scenario("Console share consumer lifecycle and log capture",
+        consumer=unsupported("ConsoleShareConsumer", "aiokafka lacks the share-group protocol", "share_group", "lifecycle")),
+    "sanity_checks/test_performance_services.py": scenario("Performance service startup and statistics",
+        producer=PERF_PRODUCER, consumer=PERF_CONSUMER, round_trip=LATENCY, share_consumer=PERF_SHARE),
+    "sanity_checks/test_verifiable_producer.py": scenario("Verifiable producer lifecycle, version and delivery",
+        producer=review("VerifiableProducer", "Upstream is_version asserts the Java process/classpath version; review the independent version assertion",
+                        "acknowledged_delivery", "process_version")),
+})
+BENCHMARK = "benchmarks/core/benchmark_test.py"
+for method in ("test_producer_throughput", "test_long_term_producer_throughput"):
+    METHODS[(BENCHMARK, method)] = scenario("Producer throughput measurement", producer=PERF_PRODUCER)
+METHODS.update({
+    (BENCHMARK, "test_end_to_end_latency"): scenario("End-to-end latency measurement", round_trip=LATENCY),
+    (BENCHMARK, "test_producer_and_consumer"): scenario("Concurrent producer and consumer throughput measurement",
+                                                        producer=PERF_PRODUCER, consumer=PERF_CONSUMER),
+    (BENCHMARK, "test_producer_and_share_consumer"): scenario("Concurrent producer and share consumer throughput measurement",
+                                                              producer=PERF_PRODUCER, consumer=PERF_SHARE),
+    (BENCHMARK, "test_consumer_throughput"): scenario("Consumer throughput measurement", producer=PERF_SEED, consumer=PERF_CONSUMER),
+    (BENCHMARK, "test_share_consumer_throughput"): scenario("Share consumer throughput measurement", producer=PERF_SEED, consumer=PERF_SHARE),
+})
