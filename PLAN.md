@@ -23,6 +23,8 @@ Use Java clients as the reference. Eventually support Java/Java, Java/aiokafka, 
 
 ## Milestone 1 – scope
 
+**Status: completed.** See [VALIDATION.md](VALIDATION.md) for the successful four-case run and measured resource usage.
+
 Pin Apache Kafka [4.1.1](https://github.com/apache/kafka/tree/4.1.1/tests) at `be816b82d25370ceac697ccf7c88cea873e9b4e3`. Default to its matching broker release and a clean, explicitly selected revision of the local aiokafka checkout. These inputs remain configurable. The first run uses Kafka's isolated KRaft mode and the classic consumer group protocol.
 
 | Upstream test | Purpose | Allocated workers |
