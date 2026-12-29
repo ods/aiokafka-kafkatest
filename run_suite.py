@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -36,7 +37,37 @@ TESTS = {
          "broker_type": "leader", "security_protocol": "PLAINTEXT", "enable_idempotence": True},
     ),
 }
-TEST_CLIENT_COUNTS = {"smoke": (0, 1), "group": (1, 3), "replication": (1, 1)}
+# Keep each profile tied to an exact upstream parameterization.
+GROUP_PARAMETERS = TESTS["group"][2]
+for mode in ("all", "rolling"):
+    TESTS[f"consumer-bounce-{mode}"] = (
+        "client/consumer_test.py::OffsetValidationTest.test_consumer_bounce", 7,
+        {**GROUP_PARAMETERS, "clean_shutdown": True, "bounce_mode": mode},
+    )
+TESTS["consumer-failure"] = (
+    "client/consumer_test.py::OffsetValidationTest.test_consumer_failure", 7,
+    {**GROUP_PARAMETERS, "clean_shutdown": True, "enable_autocommit": False},
+)
+for mode in ("clean", "hard"):
+    TESTS[f"broker-failure-{mode}"] = (
+        "client/consumer_test.py::OffsetValidationTest.test_broker_failure", 7,
+        {**GROUP_PARAMETERS, "clean_shutdown": mode == "clean", "enable_autocommit": False},
+    )
+for mode in ("hard_shutdown", "clean_bounce", "hard_bounce"):
+    symbol, workers, params = TESTS["replication"]
+    TESTS[f"replication-{mode.replace('_', '-')}"] = (symbol, workers, {**params, "failure_mode": mode})
+
+
+def is_replication(test_name):
+    return TESTS[test_name][0] == TESTS["replication"][0]
+
+
+# Five rounds of three consumer restarts, followed by final shutdowns.
+TEST_CLIENT_COUNTS = {
+    name: (0, 1) if name == "smoke" else (1, 1) if is_replication(name) else
+    (1, 18) if name.startswith("consumer-bounce-") else (1, 3)
+    for name in TESTS
+}
 CLIENT_GLOBALS = {
     "VerifiableConsumer": {
         "class": "kafkatest.services.verifiable_client.VerifiableClientApp",
@@ -168,12 +199,20 @@ def read_upstream_result(directory, test_path, parameters):
 
 
 def read_adapter_evidence(directory, role):
-    events = [json.loads(line) for file in directory.glob(f"*.{role}.events.jsonl")
-              for line in file.read_text().splitlines()]
+    worker_events = {
+        file.name: [json.loads(line) for line in file.read_text().splitlines()]
+        for file in sorted(directory.glob(f"*.{role}.events.jsonl"))
+    }
+    events = [event for stream in worker_events.values() for event in stream]
     evidence = {
         "started": sum(event.get("name") == "startup_complete" and event.get("client") == "aiokafka"
                        and event.get("role") == role for event in events),
         "stopped": sum(event.get("name") == "shutdown_complete" for event in events),
+    }
+    evidence["workers"] = {
+        worker: {"started": sum(event.get("name") == "startup_complete" for event in stream),
+                 "stopped": sum(event.get("name") == "shutdown_complete" for event in stream)}
+        for worker, stream in worker_events.items()
     }
     if role == "producer":
         evidence.update(
@@ -199,11 +238,28 @@ def verified_participation(test_name, evidence):
     if consumer is not None:
         if consumer["started"] != consumer_count or consumer["stopped"] != consumer_count:
             return False
+        expected_workers = 1 if test_name == "smoke" or is_replication(test_name) else 3
+        lifetimes = consumer_count // expected_workers
+        if len(consumer["workers"]) != expected_workers or any(
+            counts != {"started": lifetimes, "stopped": lifetimes}
+            for counts in consumer["workers"].values()
+        ):
+            return False
         if test_name != "smoke" and not (consumer["records_consumed"] and consumer["successful_commits"]):
             return False
-        if test_name == "replication" and consumer["record_events"] != consumer["records_consumed"]:
+        if is_replication(test_name) and consumer["record_events"] != consumer["records_consumed"]:
             return False
     return True
+
+
+def read_signal_trace(directory):
+    """Retain the upstream SSH signal commands, including final cleanup."""
+    logs = [file for file in (directory / "ducktape").glob("**/test_log.debug")
+            if not any(parent.is_symlink() for parent in file.parents)]
+    if len(logs) != 1:
+        return []
+    pattern = re.compile(r"Running ssh command: kill -(\d+) (\d+)\s*$")
+    return [line for line in logs[0].read_text(errors="replace").splitlines() if pattern.search(line)]
 
 
 def peak_memory_mib(directory):
@@ -337,6 +393,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         result = {"test": test_name, "client": consumer, "producer": producer, "consumer": consumer, "status": status,
                   "ducktape_exit_code": returncode, "duration_seconds": round(time.monotonic() - started, 2),
                   "upstream": upstream, "adapter_evidence": evidence,
+                  "upstream_signal_trace": read_signal_trace(directory),
                   "peak_sampled_container_memory_mib": peak_memory_mib(directory),
                   "cleanup_errors": cleanup_errors}
         write_json(directory / "result.json", result)
@@ -351,7 +408,8 @@ def main():
     parser.add_argument("--suite-dir", type=Path, default=WORK / "kafka-4.1.1")
     parser.add_argument("--suite-ref", default=SUITE_REF)
     parser.add_argument("--broker-image", default=BROKER_IMAGE)
-    parser.add_argument("--test", choices=[*TESTS, "all"], default="all")
+    parser.add_argument("--test", choices=[*TESTS, "all"], action="append",
+                        help="repeat to run selected profiles; default: all")
     parser.add_argument("--consumer", "--client", choices=["java", "aiokafka", "both"], default="both")
     parser.add_argument("--producer", choices=["java", "aiokafka", "both"],
                         help="default: both for replication, Java for group; smoke uses no producer")
@@ -374,11 +432,11 @@ def main():
                            for file in sorted((ROOT / "adapters").glob("*.py"))},
         "docker_info": docker.output("info", "--format", "{{json .MemTotal}} {{json .NCPU}} {{json .Architecture}}"),
     })
-    tests = TESTS if args.test == "all" else [args.test]
+    tests = TESTS if not args.test or "all" in args.test else dict.fromkeys(args.test)
     consumers = ["java", "aiokafka"] if args.consumer == "both" else [args.consumer]
     summary = []
     for test in tests:
-        producer_selection = args.producer or ("both" if test == "replication" else "java")
+        producer_selection = args.producer or ("both" if is_replication(test) else "java")
         producers = ["java", "aiokafka"] if producer_selection == "both" else [producer_selection]
         if TEST_CLIENT_COUNTS[test][0] == 0:
             producers = [None]
