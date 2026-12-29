@@ -410,9 +410,10 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                 docker.checked(*cleanup_command, capture_output=True, timeout=15)
             except (OSError, subprocess.SubprocessError) as exc:
                 cleanup_errors.append(str(exc))
-        upstream, evidence = None, {}
+        upstream, evidence, fault_evidence = None, {}, []
         try:
             upstream = read_upstream_result(directory, test_path, parameters)
+            fault_evidence = read_fault_evidence(directory)
             for role, client in (("producer", producer), ("consumer", consumer)):
                 if client == "aiokafka":
                     evidence[role] = read_adapter_evidence(directory, role)
@@ -420,7 +421,6 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             (directory / "evidence-error.txt").write_text(f"{exc}\n")
             if status == "passed":
                 status = "inconclusive"
-        fault_evidence = read_fault_evidence(directory)
         if status == "passed":
             if upstream is None or upstream["status"] != "PASS":
                 status = "inconclusive"
@@ -466,6 +466,7 @@ def main():
     write_json(result_root / "inputs.json", {
         "kafka_suite_revision": suite_ref, "kafka_broker_image": args.broker_image,
         "aiokafka_revision": client_ref, "worker_image_id": docker.output("image", "inspect", "--format", "{{.Id}}", image),
+        "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "adapter_sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest()
                            for file in sorted((ROOT / "adapters").glob("*.py"))},
         "docker_info": docker.output("info", "--format", "{{json .MemTotal}} {{json .NCPU}} {{json .Architecture}}"),
