@@ -45,6 +45,23 @@ Use Ducktape and the upstream `VerifiableClientApp` mechanism. A small disposabl
 
 The first milestone covers one Kafka suite/broker combination. More broker versions and cross-version runs follow once the foundation is verified.
 
+## Milestone 2 – producer adapter and end-to-end validation
+
+**Status: completed.** All four replication configurations passed. See [VALIDATION.md](VALIDATION.md) for the observed broker shutdowns, record counts and resource measurements.
+
+Implement the `VerifiableProducer` CLI with real aiokafka delivery outcomes and extend the consumer adapter to emit each record when the upstream scenario requests verbose output. Preserve the upstream record format, producer acknowledgements and graceful stop/flush behavior.
+
+Run the original `core/replication_test.py::ReplicationTest.test_replication_with_broker_failure` with isolated KRaft, plaintext, idempotence enabled and a clean shutdown of the partition leader. Its three-broker cluster has three replicated partitions and requires two in-sync replicas. The upstream test verifies that every acknowledged record was consumed and rejects duplicates with idempotence enabled.
+
+| Producer | Consumer |
+| --- | --- |
+| Java | Java |
+| Java | aiokafka |
+| aiokafka | Java |
+| aiokafka | aiokafka |
+
+Record participation, acknowledgements, send errors, consumed records, commits and results for each combination. The Java-only case is the reference. The mixed cases isolate the client roles, and the all-aiokafka case exercises their interoperability. Keep Kafka's original assertions and the real leader shutdown. The default profile tests the native idempotent producer, whose retry and request ordering controls differ from the Java producer.
+
 ## Coverage accounting
 
 The eventual inventory uses explicit outcomes: pass (aiokafka exercised and assertions satisfied), failure, unsupported capability, unaffected by aiokafka, infrastructure failure, and inconclusive. Record the reason and the client roles for any test that cannot provide independent evidence about aiokafka. Track upstream changes and report additions and changes to applicability. A mock-based diagnostic may help isolate a defect, but real-broker execution is the acceptance evidence for the system-test lab.
