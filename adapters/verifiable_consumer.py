@@ -9,7 +9,7 @@ from pathlib import Path
 import aiokafka
 from aiokafka import AIOKafkaConsumer, ConsumerRebalanceListener
 from aiokafka.coordinator.assignors.range import RangePartitionAssignor
-from aiokafka.errors import KafkaError
+from aiokafka.errors import FencedInstanceIdError, KafkaError
 
 from event_writer import EventWriter
 
@@ -40,11 +40,26 @@ class RebalanceEvents(ConsumerRebalanceListener):
         self.emit("partitions_assigned", partitions=[partition_data(tp) for tp in sorted(assigned)])
 
 
+class AutoCommitEvidence(logging.Handler):
+    """Record native successful commit responses without adding upstream events."""
+
+    def __init__(self, emit):
+        super().__init__(logging.DEBUG)
+        self.emit_event = emit
+
+    def emit(self, record):
+        if record.msg == "Committed offset %s for partition %s":
+            offset, partition = record.args
+            self.emit_event("auto_commit_success", upstream=False, **partition_data(partition), offset=offset.offset)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bootstrap-server", "--broker-list", required=True)
     parser.add_argument("--topic", required=True)
     parser.add_argument("--group-id", required=True)
+    parser.add_argument("--group-instance-id")
+    parser.add_argument("--enable-autocommit", action="store_true")
     parser.add_argument("--event-log", type=Path)
     parser.add_argument("--verbose", action="store_true", help="emit each consumed record")
     parser.add_argument("--group-protocol", choices=["classic"], default="classic")
@@ -55,12 +70,12 @@ def parse_args():
     parser.add_argument("--consumer.config", "--command-config", dest="config", type=Path)
     args = parser.parse_args()
 
-    # The first tests use an empty properties file with plaintext connections.
-    # Reject configs we cannot faithfully translate instead of silently ignoring them.
+    # aiokafka uses its known broker metadata after initial bootstrap, which
+    # corresponds to Java metadata.recovery.strategy=none. Reject other properties.
     if args.config is not None:
         for line in args.config.read_text().splitlines():
             value = line.strip()
-            if value and not value.startswith(("#", "!")) and value != "security.protocol=PLAINTEXT":
+            if value and not value.startswith(("#", "!")) and value not in ("security.protocol=PLAINTEXT", "metadata.recovery.strategy=none"):
                 parser.error(f"unsupported consumer property: {value.partition('=')[0]}")
     if args.max_messages < -1:
         parser.error("--max-messages must be -1 or nonnegative")
@@ -78,11 +93,19 @@ async def consume(args):
         "bootstrap_servers": args.bootstrap_server,
         "group_id": args.group_id,
         "auto_offset_reset": args.reset_policy,
-        "enable_auto_commit": False,
+        "enable_auto_commit": args.enable_autocommit,
+        "group_instance_id": args.group_instance_id,
         "partition_assignment_strategy": (RangePartitionAssignor,),
     }
     if args.session_timeout is not None:
         options["session_timeout_ms"] = args.session_timeout
+    elif args.group_instance_id is not None:
+        options["session_timeout_ms"] = 45000
+
+    if args.enable_autocommit:
+        coordinator_log = logging.getLogger("aiokafka.consumer.group_coordinator")
+        coordinator_log.addHandler(AutoCommitEvidence(emit))
+        coordinator_log.setLevel(logging.DEBUG)
 
     consumer = AIOKafkaConsumer(**options)
     commit_lock = asyncio.Lock()
@@ -122,16 +145,21 @@ async def consume(args):
                     continue
 
                 emit("records_consumed", partitions=summaries, count=count)
-                committed = [{**partition_data(tp), "offset": offset} for tp, offset in offsets.items()]
-                try:
-                    await consumer.commit(offsets)
-                except KafkaError as exc:
-                    emit("offsets_committed", success=False, error=str(exc), offsets=committed)
-                else:
-                    emit("offsets_committed", success=True, offsets=committed)
+                if not args.enable_autocommit:
+                    committed = [{**partition_data(tp), "offset": offset} for tp, offset in offsets.items()]
+                    try:
+                        await consumer.commit(offsets)
+                    except FencedInstanceIdError:
+                        raise
+                    except KafkaError as exc:
+                        emit("offsets_committed", success=False, error=str(exc), offsets=committed)
+                    else:
+                        emit("offsets_committed", success=True, offsets=committed)
 
             if remaining > 0:
                 remaining -= count
+    except FencedInstanceIdError:
+        emit("consumer_fenced", upstream=False, group_instance_id=args.group_instance_id)
     finally:
         await consumer.stop()
     emit("shutdown_complete")
