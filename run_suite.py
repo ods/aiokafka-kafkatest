@@ -247,8 +247,11 @@ def read_upstream_result(directory, test_path, parameters):
     test = tests[0]
     if (test["cls_name"], test["function_name"], test["injected_args"]) != (cls_name, method_name, parameters):
         return None
-    return {"test_id": test["test_id"], "status": test["test_status"],
-            "duration_seconds": test["run_time_seconds"]}
+    result = {"test_id": test["test_id"], "status": test["test_status"],
+              "duration_seconds": test["run_time_seconds"]}
+    if test["test_status"] != "PASS":
+        result["failure_summary"] = test.get("summary")
+    return result
 
 
 def read_coordinator_discoveries(directory):
@@ -556,7 +559,7 @@ def main():
                         help="repeat to run selected profiles; default: all")
     parser.add_argument("--consumer", "--client", choices=["java", "aiokafka", "both"], default="both")
     parser.add_argument("--producer", choices=["java", "aiokafka", "both"],
-                        help="default: both for replication, Java for group; smoke uses no producer")
+                        help="default: both for replication/reassignment, Java for group; smoke uses no producer")
     parser.add_argument("--timeout", type=int, default=600, help="per-case timeout in seconds")
     args = parser.parse_args()
     if args.timeout <= 0:
