@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from run_suite import read_adapter_evidence, read_fault_evidence, verified_faults, verified_participation
+from run_suite import read_adapter_evidence, read_fault_evidence, verified_console_delivery, verified_faults, verified_participation
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
@@ -54,6 +54,11 @@ class RecoveryEvidenceTest(unittest.TestCase):
                     "\n".join(json.dumps(event) for event in events))
             evidence = read_adapter_evidence(directory, "producer")
             self.assertTrue(verified_participation("reassign-live-retained", {"producer": evidence}))
+            counts = [{"event": "delivery_count", "role": "producer", "count": 1},
+                      {"event": "delivery_count", "role": "consumer", "count": 1}]
+            self.assertTrue(verified_console_delivery("reassign-live-retained", {"producer": evidence}, counts))
+            counts[0]["count"] = 2
+            self.assertFalse(verified_console_delivery("reassign-live-retained", {"producer": evidence}, counts))
             evidence["workers"]["main.producer.events.jsonl"]["records_acked"] = 0
             self.assertFalse(verified_participation("reassign-live-retained", {"producer": evidence}))
 
