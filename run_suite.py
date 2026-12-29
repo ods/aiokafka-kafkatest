@@ -281,6 +281,12 @@ def read_adapter_evidence(directory, role):
         for worker, stream in worker_events.items()
     }
     if role == "producer":
+        for worker, stream in worker_events.items():
+            evidence["workers"][worker].update(
+                records_acked=sum(event.get("name") == "producer_send_success" for event in stream),
+                seed=any(event.get("name") == "startup_complete" and event.get("message_create_time") is not None
+                         for event in stream),
+            )
         evidence.update(
             records_acked=sum(event.get("name") == "producer_send_success" for event in events),
             send_errors=sum(event.get("name") == "producer_send_error" for event in events),
@@ -303,6 +309,13 @@ def verified_participation(test_name, evidence):
     producer = evidence.get("producer")
     if producer is not None:
         if producer["started"] != producer_count or producer["stopped"] != producer_count or not producer["records_acked"]:
+            return False
+        workers = producer["workers"].values()
+        if len(producer["workers"]) != producer_count or any(
+            counts["started"] != 1 or counts["stopped"] != 1 or not counts["records_acked"] for counts in workers
+        ):
+            return False
+        if sum(counts["seed"] for counts in workers) != producer_count - 1:
             return False
     consumer = evidence.get("consumer")
     if consumer is not None:

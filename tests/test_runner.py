@@ -42,3 +42,32 @@ class RecoveryEvidenceTest(unittest.TestCase):
             self.assertEqual(3, len(events))
             self.assertTrue(verified_faults("replication-hard-shutdown", events))
             self.assertFalse(verified_faults("replication", events))
+
+    def test_retained_reassignment_needs_main_producer_and_seed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for worker, timestamp in (("seed", 1000), ("main", None)):
+                events = [{"name": "startup_complete", "client": "aiokafka", "role": "producer",
+                           "message_create_time": timestamp}, {"name": "producer_send_success"},
+                          {"name": "shutdown_complete"}]
+                (directory / f"{worker}.producer.events.jsonl").write_text(
+                    "\n".join(json.dumps(event) for event in events))
+            evidence = read_adapter_evidence(directory, "producer")
+            self.assertTrue(verified_participation("reassign-live-retained", {"producer": evidence}))
+            evidence["workers"]["main.producer.events.jsonl"]["records_acked"] = 0
+            self.assertFalse(verified_participation("reassign-live-retained", {"producer": evidence}))
+
+    def test_auto_commit_requires_native_commit_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for worker in range(3):
+                events = [{"name": "startup_complete", "client": "aiokafka", "role": "consumer"},
+                          {"name": "records_consumed", "count": 100},
+                          {"name": "auto_commit_success"}, {"name": "shutdown_complete"}]
+                (directory / f"{worker}.consumer.events.jsonl").write_text(
+                    "\n".join(json.dumps(event) for event in events))
+            evidence = read_adapter_evidence(directory, "consumer")
+            self.assertTrue(verified_participation("consumer-failure-auto-commit", {"consumer": evidence}))
+            evidence["auto_commits"] = 0
+            evidence["successful_commits"] = 3
+            self.assertFalse(verified_participation("consumer-failure-auto-commit", {"consumer": evidence}))
