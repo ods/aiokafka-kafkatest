@@ -202,12 +202,16 @@ The four classic-group upstream reassignment parameterizations are configured fo
 | --- | --- | --- | --- | --- |
 | `reassign-live-zero` | PASS | PASS | PASS | PASS |
 | `reassign-live-retained` | PASS | PASS | PASS | PASS |
-| `reassign-bounce-zero` | PASS | PASS | Interrupted | PASS |
-| `reassign-bounce-retained` | PASS | PASS | Pending | PASS |
+| `reassign-bounce-zero` | PASS | PASS | PASS (retry) | PASS |
+| `reassign-bounce-retained` | PASS | PASS | PASS | PASS |
 
-All 14 completed reassignment runs passed. The final evidence checks matched independent adapter counts to the upstream validator's record totals and identified the primary producer separately from the seed. The all-aiokafka cases acknowledged 11,997, 10,660, 14,633 and 12,771 main-workload records, respectively. All four passed the original delivery assertions. The non-idempotent upstream profile permits duplicates; the consumed totals were 11,997, 10,663, 14,640 and 12,771, respectively.
+All 14 reassignment runs completed before the pause passed. The final evidence checks matched independent adapter counts to the upstream validator's record totals and identified the primary producer separately from the seed. The all-aiokafka cases acknowledged 11,997, 10,660, 14,633 and 12,771 main-workload records, respectively. All four passed the original delivery assertions. The non-idempotent upstream profile permits duplicates; the consumed totals were 11,997, 10,663, 14,640 and 12,771, respectively.
 
-The producer-isolation `reassign-bounce-zero` run experienced a simultaneous approximately 140-second resource-sampling gap with another cluster during broker restarts. It was still in Ducktape teardown when development was paused and was interrupted by request; no final upstream report was available. Its partial producer evidence contains 9,470 acknowledgements and zero send errors. This run is inconclusive, and the final retained-offset producer-isolation case has not started. The other concurrent run completed successfully after the gap during its broker startup. The next execution should retry the interrupted case and run the pending case, then reproduce the group rolling-restart and stable fencing failures in isolation.
+The initial producer-isolation `reassign-bounce-zero` run experienced a simultaneous approximately 140-second resource-sampling gap with another cluster during broker restarts. It was still in Ducktape teardown when development was paused and was interrupted by request; no final upstream report was available. Its partial producer evidence contains 9,470 acknowledgements and zero send errors. This run is inconclusive. The other concurrent run completed successfully after the gap during its broker startup. The macOS power log subsequently confirmed 138 seconds of idle sleep during that interruption.
+
+Both outstanding producer-isolation cases passed in sequential clusters on resumption. All 16 reassignment configurations now have a passing upstream result, with verified adapter participation and fault evidence. Both cases executed reassignment, restarted two brokers and verified completion. With zero starting offsets the main producer acknowledged 11,969 records and Java consumed exactly 11,969. With retained offsets the separate seed acknowledged 83,803 records, the main producer acknowledged 14,063 and Java consumed 14,069 (duplicates are allowed). Neither case reported send errors or cleanup errors.
+
+The zero-offset retry had a 136.25-second resource-sampling gap after the main producer stopped, corresponding to 134 seconds of macOS idle sleep. Its upstream delivery assertions and fault checks passed. A temporary `caffeinate -i` assertion was used for the remainder of the run. The retained-offset case's maximum sampling gap was 4.19 seconds and its peak sampled container memory was 3,618.4 MiB. The two results are retained in `results/20261229T184550Z-69e05a/`.
 
 ### Inventory and resource results at the pause point
 

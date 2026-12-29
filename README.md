@@ -26,6 +26,8 @@ python3 run_suite.py \
 
 By default this runs all configured profiles. Group scenarios run with a Java producer and both consumer implementations, and replication and partition reassignment scenarios run with all four client combinations. Docker builds and the downloaded suite are cached. Repeat `--test` to select specific profiles. `--timeout` sets the per-case test deadline in seconds (default 600).
 
+On macOS, prefix the runner command with `caffeinate -i` to prevent idle system sleep for the duration of a run. Host suspension can interrupt Docker workloads and distort recovery timing. Per-case results record the maximum interval between resource samples to help identify such interruptions.
+
 Run only the replication matrix:
 
 ```bash
