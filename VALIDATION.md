@@ -153,3 +153,70 @@ Local evidence (ignored by Git):
 - `results/20261229T173013Z-72d5d3/` — 16 Java producer reference and aiokafka consumer runs.
 - `results/20261229T174220Z-ca6196/` — six aiokafka producer replication runs.
 - `results/20261229T175000Z-inventory-7a7e3f/` — updated full-scope inventory and collection evidence.
+
+## Milestone 4 – remaining classic recovery and partition reassignment
+
+On 2026-12-29, Kafka 4.1.1 and the pinned aiokafka revision were used for 14 additional classic-group profiles. The Java references all passed. The aiokafka consumer passed 11 profiles and failed three upstream recovery assertions. The workload producers in these group scenarios were Java. The 10-worker allocations for the static fencing profiles were successfully provisioned on the M1.
+
+| Profile | Java consumer | aiokafka consumer |
+| --- | --- | --- |
+| `consumer-failure-auto-commit` | PASS | PASS |
+| `broker-failure-clean-auto-commit` | PASS | PASS |
+| `broker-failure-hard-auto-commit` | PASS | PASS |
+| `broker-rolling-bounce` | PASS | FAIL (first run) |
+| `static-consumer-bounce-all` | PASS | PASS |
+| `static-consumer-bounce-rolling` | PASS | PASS |
+| `dynamic-consumer-bounce-all` | PASS | PASS |
+| `dynamic-consumer-bounce-rolling` | PASS | PASS |
+| `static-consumer-rejoin-all` | PASS | PASS |
+| `static-consumer-rejoin-rolling` | PASS | PASS |
+| `static-fencing-1-stable` | PASS | FAIL |
+| `static-fencing-1-all` | PASS | PASS |
+| `static-fencing-2-stable` | PASS | FAIL |
+| `static-fencing-2-all` | PASS | PASS |
+
+### Native automatic commits and coordinator migration
+
+The three automatic-commit runs passed with native aiokafka auto-commit enabled, consuming 2,636, 2,604 and 5,773 records and independently recording three, two and two successful automatic offset commit responses, respectively. The upstream Java verifiable event stream has no explicit commit events when auto-commit is enabled. The adapter therefore records these native successful responses only in the independent event file.
+
+Both static rejoin tests passed with six complete consumer lifetimes and two broker restarts in each run. Each of the three aiokafka workers discovered coordinator IDs in the sequence `2, 2, 2, 1` for the all-member rejoin and `1, 1, 2, 1` for the rolling rejoin. The hard broker failure with automatic commits also showed all three consumers switching from coordinator 1 to 2. These are native client discovery logs, together with the original upstream membership and consumption assertions.
+
+### Observed aiokafka failures
+
+**Rolling broker restart.** The Java reference completed all ten restarts without unexpected rebalances. The first aiokafka attempt completed six broker shutdowns, then failed `await_all_members` with `Consumers failed to join in a reasonable amount of time`. The affected workers repeatedly logged `Unable to update metadata from [2]` and connection failures to broker 2 while it was unavailable. The pinned client's `client.py` chooses metadata request nodes from the current broker list, and `cluster.py` replaces that list with the brokers returned in each metadata response. This is a plausible explanation for losing contact with the cluster during consecutive broker restarts. The upstream scenario specifies `metadata.recovery.strategy=none` for Java, and the adapter uses the pinned aiokafka client's native behavior, which has no automatic rebootstrap after initial discovery. The dynamic group uses aiokafka's native default session timeout (10 seconds), whereas Java defaults to 45 seconds. The failure should be reproduced in isolation before attributing the difference exclusively to metadata recovery.
+
+**Static instance fencing in a stable group.** The one-conflict case timed out waiting for the conflict consumer to join. Its original consumer received `UnknownMemberIdError` during an offset commit and attempted to rejoin. The new claimant was then fenced and stopped, whereas the upstream classic-group assertion expects the original consumer to stop. The two-conflict case timed out waiting for the two original fenced consumers to stop, and only one native fencing exception was recorded. Both simultaneous-start variants passed with exactly the expected number of native fencing errors.
+
+A likely protocol-level explanation for the stable fencing failures is that the pinned aiokafka client uses heartbeat request versions 0–1 and offset commit versions 2–3, which omit `group.instance.id`. Its join and sync paths handle static membership and fencing, but its offset-commit `UnknownMemberIdError` path resets the generation and attempts another join. The observed original/new member identities and broker responses are retained in the upstream logs and independent event files. This is a source-based diagnosis, and the tests do not alter or patch the aiokafka client to work around it.
+
+Local evidence (ignored by Git):
+
+- `results/20261229T180144Z-800d98/` — all 14 aiokafka group cases, including the failures and native client logs.
+- `results/20261229T180153Z-cd7599/` — all 14 Java group reference cases.
+
+### Partition reassignment
+
+The four classic-group upstream reassignment parameterizations are configured for all four client combinations. A driver-scoped console bridge switches the ConsoleConsumer service executable and real process lookup while retaining its original output parser and lifecycle. The original source, broker reassignment commands and delivery assertions remain unchanged. The retained-offset cases use a separate timestamped producer before the main workload; both producer lifetimes and their acknowledgements are independently accounted for.
+
+| Profile | Java / Java | Java / aiokafka | aiokafka / Java | aiokafka / aiokafka |
+| --- | --- | --- | --- | --- |
+| `reassign-live-zero` | PASS | PASS | PASS | PASS |
+| `reassign-live-retained` | PASS | PASS | PASS | PASS |
+| `reassign-bounce-zero` | PASS | PASS | Interrupted | PASS |
+| `reassign-bounce-retained` | PASS | PASS | Pending | PASS |
+
+All 14 completed reassignment runs passed. The final evidence checks matched independent adapter counts to the upstream validator's record totals and identified the primary producer separately from the seed. The all-aiokafka cases acknowledged 11,997, 10,660, 14,633 and 12,771 main-workload records, respectively. All four passed the original delivery assertions. The non-idempotent upstream profile permits duplicates; the consumed totals were 11,997, 10,663, 14,640 and 12,771, respectively.
+
+The producer-isolation `reassign-bounce-zero` run experienced a simultaneous approximately 140-second resource-sampling gap with another cluster during broker restarts. It was still in Ducktape teardown when development was paused and was interrupted by request; no final upstream report was available. Its partial producer evidence contains 9,470 acknowledgements and zero send errors. This run is inconclusive, and the final retained-offset producer-isolation case has not started. The other concurrent run completed successfully after the gap during its broker startup. The next execution should retry the interrupted case and run the pending case, then reproduce the group rolling-restart and stable fencing failures in isolation.
+
+### Inventory and resource results at the pause point
+
+The refreshed inventory contains the same 1,028 upstream cases and 3,564 matrix entries with unchanged applicability counts, including 114 runner-configured entries across 29 profiles. The selector returned 57 consumer-target entries across 11 upstream methods with at most ten workers. All 42 completed executions from this slice were rechecked with the final participation, fault and applicable console-delivery checks. There were 39 passes and three upstream failures; the separate interrupted reassignment is excluded from that count. Fourteen local regression checks passed. The highest sampled memory for a single case was 3,921.5 MiB (about 3.83 GiB), for Java retained-offset reassignment with broker restarts. Multiple clusters ran concurrently during part of the validation; these are per-case memory measurements.
+
+Additional local evidence (ignored by Git):
+
+- `results/20261229T180755Z-a721c7/`, `results/20261229T181020Z-e2a73c/` — all-aiokafka reassignment runs.
+- `results/20261229T181741Z-733fbd/` — Java reassignment references.
+- `results/20261229T181930Z-2102cf/` — Java producer and aiokafka console consumer runs.
+- `results/20261229T182915Z-9e3e4b/`, `results/20261229T183050Z-ffafd3/` — aiokafka producer and Java console consumer runs, including the interrupted case.
+- `results/20261229T183039Z-inventory-b2ba94/` — updated full inventory and collection evidence.

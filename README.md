@@ -24,7 +24,7 @@ python3 run_suite.py \
   --aiokafka-ref b307235066732c28d3a0a09e4c710837575832fc
 ```
 
-By default this runs all configured profiles. Group scenarios run with a Java producer and both consumer implementations, and replication scenarios run with all four client combinations. Docker builds and the downloaded suite are cached. Repeat `--test` to select specific profiles. `--timeout` sets the per-case test deadline in seconds (default 600).
+By default this runs all configured profiles. Group scenarios run with a Java producer and both consumer implementations, and replication and partition reassignment scenarios run with all four client combinations. Docker builds and the downloaded suite are cached. Repeat `--test` to select specific profiles. `--timeout` sets the per-case test deadline in seconds (default 600).
 
 Run only the replication matrix:
 
@@ -68,6 +68,28 @@ python3 run_suite.py --aiokafka-source ../aiokafka --test consumer-failure --tes
 
 The runner verifies expected consumer lifetimes on each worker, including all six lifetimes per member for the bounce scenarios. The result also retains upstream service starts and SSH signal commands, distinguishes teardown, and checks the expected fault and restart counts before marking the scenario passed. The underlying Ducktape logs provide their context. All 22 executions in the first reliability slice passed, including all four client combinations for each of the three new replication profiles. See [VALIDATION.md](VALIDATION.md) for the executed cases, fault evidence and resource measurements.
 
+Additional classic-group recovery profiles:
+
+| Profile | Scenario |
+| --- | --- |
+| `consumer-failure-auto-commit` | Stop the partition owner with native auto-commit enabled |
+| `broker-failure-{clean,hard}-auto-commit` | Broker shutdown with native auto-commit enabled |
+| `broker-rolling-bounce` | Restart both brokers five times, checking group stability |
+| `{static,dynamic}-consumer-bounce-{all,rolling}` | Restart two of three members with eager assignment and compare revocations |
+| `static-consumer-rejoin-{all,rolling}` | Restart static members, then both brokers to migrate the coordinator |
+| `static-fencing-{1,2}-{stable,all}` | Introduce one or two consumers with conflicting static instance IDs |
+| `reassign-{live,bounce}-{zero,retained}` | Reassign 20 partitions, optionally after seeding old data and while restarting brokers |
+
+The automatic commit adapter records successful native client commit responses in its evidence file, preserving the upstream auto-commit event contract. Static membership uses the supplied `group.instance.id` and records actual fencing errors. The coordinator migration profiles also check native coordinator discoveries in retained logs. The reassignment profiles use the original ConsoleConsumer service; a driver-scoped bridge switches its CLI and process lookup to the aiokafka console adapter when requested, preserving the upstream record parser, lifecycle and test assertions. The producer adapter supports the original timestamped seeding workload. The classic protocol is the supported group protocol for these profiles.
+
+For example, run the two static fencing cases with a stable existing group:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka --test static-fencing-1-stable --test static-fencing-2-stable
+```
+
+The upstream validation failures discovered in milestone 4 are retained with their original failure summaries and logs. See [VALIDATION.md](VALIDATION.md) for the observed differences.
+
 ## Full-suite inventory
 
 The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
@@ -93,7 +115,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 42 entries across 11 profiles, including the reliability cases. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 114 entries across 29 profiles, including the reliability cases. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 
@@ -139,4 +161,4 @@ A case passes only after the selected upstream assertions succeed. aiokafka case
 
 The runner creates uniquely named disposable workers and a private bridge network per case and removes them after execution. It retains the cached image and results for subsequent runs. Test source is mounted read-only and the selected local aiokafka revision is packaged using `git archive`.
 
-The consumer adapter supports classic range assignment, plaintext connections, explicit synchronous commits and verbose record events. The producer adapter supports plaintext, acknowledged sends, idempotence, throughput and record limits, and the upstream numeric value and repeating-key format. The upstream idempotent producer profile requests a million retries and up to five in-flight requests. aiokafka uses its native idempotent retry and request ordering behavior. Other Java-specific retry counts and unsupported producer options fail explicitly. Additional client capabilities are future milestones.
+The verifiable consumer adapter supports classic range assignment, static membership, plaintext connections, native automatic commits, explicit synchronous commits and verbose record events. The console consumer adapter supports the classic plaintext record-validation contract used by partition reassignment. The producer adapter supports plaintext, acknowledged sends, idempotence, throughput and record limits, explicit older message timestamps, and the upstream numeric value and repeating-key format. The upstream idempotent producer profile requests a million retries and up to five in-flight requests. aiokafka uses its native idempotent retry and request ordering behavior. Other Java-specific retry counts and unsupported producer options fail explicitly. Additional client capabilities are future milestones.
