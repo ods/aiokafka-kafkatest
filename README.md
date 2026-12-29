@@ -24,7 +24,7 @@ python3 run_suite.py \
   --aiokafka-ref b307235066732c28d3a0a09e4c710837575832fc
 ```
 
-By default this runs the smoke and group cases with Java and aiokafka consumers, then the replication case with all four client combinations. Docker builds and the downloaded suite are cached. Choose `--test smoke`, `--test group`, or `--test replication` to run a single scenario. `--timeout` sets the per-case test deadline in seconds (default 600).
+By default this runs all configured profiles. Group scenarios run with a Java producer and both consumer implementations, and replication scenarios run with all four client combinations. Docker builds and the downloaded suite are cached. Repeat `--test` to select specific profiles. `--timeout` sets the per-case test deadline in seconds (default 600).
 
 Run only the replication matrix:
 
@@ -43,6 +43,30 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
 Select `java`, `aiokafka` or `both` independently for `--producer` and `--consumer`. The original `--client` flag is an alias for `--consumer`. Group consumption defaults to the Java producer and accepts the full matrix explicitly. The smoke scenario uses only a consumer.
 
 The first combination uses Kafka 4.1.1 and Ducktape 0.12.0. Select `--suite-dir` and `--suite-ref` to use another clean Apache Kafka checkout/revision, `--broker-image` to select the released broker binaries, and `--aiokafka-ref` to select a client commit or tag. The default Kafka broker image is pinned by digest. Other combinations require compatible upstream test dependencies, broker binaries and client capabilities; mixed-version clusters are planned for later milestones.
+
+### Reliability scenarios
+
+The classic group recovery profiles use explicit offset commits, and the plaintext replication profiles use idempotent producers. Each requests seven workers and runs the original upstream assertions.
+
+| Profile | Fault or recovery scenario |
+| --- | --- |
+| `consumer-failure` | Gracefully stop the partition owner and verify delivery after reassignment |
+| `consumer-bounce-all` | Stop and restart the entire group five times |
+| `consumer-bounce-rolling` | Restart each group member in turn, for five rounds |
+| `broker-failure-clean` | Graceful broker shutdown while the group is processing records |
+| `broker-failure-hard` | Kill a broker while the group is processing records |
+| `replication` | Graceful leader shutdown |
+| `replication-hard-shutdown` | Kill the partition leader |
+| `replication-clean-bounce` | Restart the current partition leader five times |
+| `replication-hard-bounce` | Kill and restart the current partition leader five times |
+
+For example, run a group recovery test with both consumer implementations and a hard leader shutdown with all four client combinations:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka --test consumer-failure --test replication-hard-shutdown
+```
+
+The runner verifies expected consumer lifetimes on each worker, including all six lifetimes per member for the bounce scenarios. The result also retains upstream service starts and SSH signal commands, distinguishes teardown, and checks the expected fault and restart counts before marking the scenario passed. The underlying Ducktape logs provide their context. All 22 executions in the first reliability slice passed, including all four client combinations for each of the three new replication profiles. See [VALIDATION.md](VALIDATION.md) for the executed cases, fault evidence and resource measurements.
 
 ## Full-suite inventory
 
@@ -69,7 +93,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. Ten entries are currently configured in the real-broker runner. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 42 entries across 11 profiles, including the reliability cases. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 

@@ -98,7 +98,7 @@ For both releases, all collected cases have a unique ID, a reviewed scenario map
 | Sanity checks | 18 | 16 | 2 | 21 | 57 |
 | **Total** | **353** | **290** | **320** | **65** | **1,028** |
 
-Of the 353 applicable cases, 108 have another target role that is unsupported, unaffected or needs review. The 4.1.1 case inventory has 3,564 planned matrix entries: 1,028 Java references, 2,015 combinations targeting at least one operation under test, and 521 combinations involving supporting clients only. Planned target entries include currently blocked substitutions. Only 10 matrix entries in the three proof-of-concept profiles are currently configured in the runner. Applicability and readiness do not measure pass rate or executed coverage.
+Of the 353 applicable cases, 108 have another target role that is unsupported, unaffected or needs review. The 4.1.1 case inventory has 3,564 planned matrix entries: 1,028 Java references, 2,015 combinations targeting at least one operation under test, and 521 combinations involving supporting clients only. Planned target entries include currently blocked substitutions. At the end of milestone 3, 10 matrix entries in the three proof-of-concept profiles were configured in the runner. Applicability and readiness do not measure pass rate or executed coverage.
 
 The declared cluster allocations range from 2 to 12 workers. There are 446 cases with at most seven allocated workers and 582 with larger allocations. The three previously measured proof-of-concept profiles were feasible on the M1. Benchmarks involving millions of records and resource-intensive larger clusters require separate runtime and memory measurements.
 
@@ -119,3 +119,37 @@ Local evidence (ignored by Git):
 - `results/20261229T144207Z-inventory-062b7d/` — Kafka 4.1.1 raw collection, classified inventory, summary, selected consumer entries and `compare-from-kafka-4.1.0.json`.
 - `results/20261229T144222Z-inventory-e7301d/` — Kafka 4.1.0 raw collection, classified inventory and summary.
 - `results/20261229T143652Z-0446f5/` — actual selected group test's upstream report, adapter events, resource samples and summary.
+
+## Milestone 4 – first reliability slice
+
+On 2026-12-29, all 22 selected configurations of eight additional upstream cases passed against real Kafka 4.1.1 brokers and the same pinned aiokafka revision as milestones 1–3. Every case used isolated KRaft and seven allocated workers. The group scenarios used the classic protocol with explicit synchronous commits and a Java workload producer. The replication scenarios used plaintext, idempotent producers and all four producer/consumer combinations.
+
+| Group recovery profile | Java consumer | aiokafka consumer | aiokafka records consumed | Peak sampled memory (MiB), max of both |
+| --- | --- | --- | ---: | ---: |
+| `consumer-failure` | PASS | PASS | 2,890 | 1,666.1 |
+| `broker-failure-clean` | PASS | PASS | 2,376 | 1,445.4 |
+| `broker-failure-hard` | PASS | PASS | 6,328 | 1,439.1 |
+| `consumer-bounce-all` | PASS | PASS | 6,237 | 1,640.2 |
+| `consumer-bounce-rolling` | PASS | PASS | 24,515 | 1,837.0 |
+
+Each group bounce run with aiokafka observed six complete process lifetimes on each of three consumer workers (18 startups and 18 shutdowns). Kafka's original tests verified the consumed position, total records and, for the failure cases, the committed offset. The upstream broker failure assertions also verified that failover did not cause an unexpected group rebalance.
+
+| Replication profile | Java / Java | Java / aiokafka | aiokafka / Java | aiokafka / aiokafka | Peak sampled memory (MiB), max of four |
+| --- | --- | --- | --- | --- | ---: |
+| `replication-hard-shutdown` | PASS | PASS | PASS | PASS | 1,898.6 |
+| `replication-clean-bounce` | PASS | PASS | PASS | PASS | 2,183.9 |
+| `replication-hard-bounce` | PASS | PASS | PASS | PASS | 2,234.1 |
+
+The upstream replication workload drove one hard leader shutdown, five graceful leader restarts or five SIGKILLs followed by restarts, depending on the profile. The original delivery assertions verified that all acknowledged records were consumed and that no duplicates occurred. The all-aiokafka runs independently reported matching producer acknowledgements and consumed records of 5,150, 68,789 and 97,463 respectively. All six aiokafka producer runs reported zero send errors. These counts describe the individual workloads and are not throughput comparisons.
+
+The runner now extracts service starts and SSH signal commands from the original Ducktape logs, identifies their roles, and excludes teardown when verifying fault counts. It requires the expected process lifetimes per aiokafka consumer worker. The original Java-producer batch began before these additional checks were implemented. All 22 retained runs were rechecked with the final evidence functions and each passed, with the derived `rechecked-evidence.json` retained alongside the original results. No upstream files were modified.
+
+The longest case took 193.38 seconds and the peak sampled aggregate container memory for a single case was 2,234.1 MiB (about 2.18 GiB). The Docker VM reported 7.75 GiB of memory and eight CPUs. Some replication runs overlapped in two isolated clusters, so the memory figures are per-case samples rather than an aggregate host peak or a benchmark. All runs reported zero cleanup errors.
+
+A fresh full-scope inventory matched all 1,028 upstream parameterizations and now classifies 42 matrix entries across 11 profiles as runner configured. The selection command returned 21 target entries for aiokafka consumer substitutions with at most seven workers. Twelve local regression checks passed. The five new group profiles have also been configured for aiokafka workload producers, but these ten additional group matrix combinations were outside this validation batch. Static membership, automatic commits, rolling broker restarts, coordinator-specific recovery, and further replication configurations remain in milestone 4.
+
+Local evidence (ignored by Git):
+
+- `results/20261229T173013Z-72d5d3/` — 16 Java producer reference and aiokafka consumer runs.
+- `results/20261229T174220Z-ca6196/` — six aiokafka producer replication runs.
+- `results/20261229T175000Z-inventory-7a7e3f/` — updated full-scope inventory and collection evidence.

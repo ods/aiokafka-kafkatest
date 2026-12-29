@@ -77,7 +77,13 @@ Acceptance criteria:
 
 The initial classification uses reviewed scenario/service mappings and automated parameter-level rules. For Kafka 4.1.1, 353 cases have at least one applicable target role (108 have another target role that cannot yet be covered), 290 have unsupported target capabilities, 320 exercise an operation unaffected by aiokafka, and 65 require review. The inventory enumerates 3,564 matrix entries, including the 1,028 Java references. Ten entries covering three upstream cases have configured runner paths. See [VALIDATION.md](VALIDATION.md) for the actual collection and selection evidence.
 
-Milestone 4 can select classic-group recovery and plaintext replication cases from the inventory. Expand the configured runner beyond the three proof-of-concept profiles, implement missing adapter capabilities, and obtain real fault and client participation evidence for each selected case. The declared worker allocation provides a first scheduling filter. Measure resource usage as larger topologies are introduced.
+## Milestone 4 – reliability scenarios
+
+**Status: first slice completed; milestone in progress.** The first slice configures the upstream classic-group explicit-commit consumer failure, all-member and rolling consumer bounces, clean and hard broker failures, and the remaining plaintext idempotent leader-failure and bounce cases. All eight additions match exact collected cases in Kafka 4.1.1 and each requests seven workers. Together with the original profiles this gives 42 configured matrix entries across 11 upstream cases.
+
+All 22 executed configurations passed the unchanged upstream assertions with verified fault and participation evidence. The first slice exercised five group recovery cases with Java and aiokafka consumers and three replication cases with all four client combinations. Peak sampled per-case memory was about 2.18 GiB. See [VALIDATION.md](VALIDATION.md) for execution evidence and the remaining unexecuted combinations.
+
+Subsequent slices cover broker rolling restarts, static membership, automatic commits, coordinator-specific recovery and partition reassignment. Add configuration support only where the upstream client contract can be faithfully implemented.
 
 ## Coverage accounting
 
