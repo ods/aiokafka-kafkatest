@@ -1,0 +1,48 @@
+# Goal and implementation plan
+
+## Goal
+
+Integrate the full Apache Kafka system test suite with aiokafka. Discover and account for every upstream scenario and parameter combination. Execute all applicable scenarios with aiokafka participating in the operation being validated. Preserve the independent upstream assertions and use real brokers, client processes and real faults. The most valuable evidence concerns distributed behavior that the existing aiokafka suite cannot fully exercise with mocks or a single broker.
+
+The three input revisions are independent:
+
+- Apache Kafka system test suite revision (scenarios and assertions).
+- Kafka broker release(s), including mixed-version clusters for upgrade scenarios.
+- aiokafka source revision or release under test.
+
+Use Java clients as the reference. Eventually support Java/Java, Java/aiokafka, aiokafka/Java and aiokafka/aiokafka producer/consumer combinations. Record the exact inputs, configuration, client participation, results and diagnostics for every run. Compare results across client releases without changing scenario assertions.
+
+## Milestones
+
+1. **Consumer proof of concept.** Execute two unmodified upstream tests through Ducktape with a real Kafka cluster. Implement the minimal VerifiableConsumer CLI and event contract. Run each with the original Java client and with aiokafka; retain logs and measure local resource usage.
+2. **Producer adapter.** Implement VerifiableProducer and exercise all four client combinations with upstream end-to-end record validation.
+3. **Suite inventory.** Discover the entire suite and its parameterizations, record required client capabilities, broker features, topology and client participation, and make the execution matrix selectable. Preserve results across upstream revisions.
+4. **Reliability scenarios.** Extend supported consumer/producer options and run upstream group, coordinator, leader-election, replication, restart and failover cases. Use real fault triggers and preserve evidence of observed faults and recovery.
+5. **Specialized coverage.** Add adapters wherever applicable for transactions, compression, authentication, authorization, upgrades and other features. Identify scenarios that only exercise server/Java-specific features or require unsupported protocols. Add separately labelled aiokafka-specific regression scenarios when the upstream suite leaves gaps.
+6. **Full-suite operation.** Run the complete applicable matrix periodically and for release candidates, with unattended setup, bounded execution, cleanup, evidence capture and comparison. Use larger hosts for scenarios that exceed local capacity.
+
+## Milestone 1 – scope
+
+Pin Apache Kafka [4.1.1](https://github.com/apache/kafka/tree/4.1.1/tests) at `be816b82d25370ceac697ccf7c88cea873e9b4e3`. Default to its matching broker release and a clean, explicitly selected revision of the local aiokafka checkout. These inputs remain configurable. The first run uses Kafka's isolated KRaft mode and the classic consumer group protocol.
+
+| Upstream test | Purpose | Allocated workers |
+| --- | --- | ---: |
+| `client/pluggable_test.py::PluggableConsumerTest.test_start_stop` | Consumer lifecycle and adapter loading | 4 |
+| `client/consumer_test.py::OffsetValidationTest.test_group_consumption` | Consumption after membership changes, matching consumed counts, positions and committed offsets | 7 |
+
+Use Ducktape and the upstream `VerifiableClientApp` mechanism. A small disposable container environment provides SSH-accessible workers and Kafka binaries without building all of Kafka's historical distributions. Keep the upstream test source unmodified. Pass the original CLI options to the adapter; preserve its native consumer behavior, report actual outcomes and fail explicitly on unsupported options. The first adapter supports classic range assignment and synchronous explicit commits as used by these scenarios.
+
+### Acceptance criteria
+
+- Both named upstream tests execute using the original scenarios and assertions against real brokers in independent processes.
+- The Java reference runs and the aiokafka runs have separate, retained results. aiokafka runs provide evidence of actual adapter participation.
+- A single command prepares the environment and executes a selectable test/client combination; workers and networks are cleaned up afterward.
+- Preserve the exact suite and client revisions, broker image/version, test logs, exit status, duration and resource samples.
+- A reproducible upstream assertion failure with valid execution is a valuable result. Infrastructure and adapter failures must remain distinguishable from client behavior.
+- Measure the memory footprint on the M1 host before claiming its capacity for larger scenarios.
+
+The first milestone covers one Kafka suite/broker combination. More broker versions and cross-version runs follow once the foundation is verified.
+
+## Coverage accounting
+
+The eventual inventory uses explicit outcomes: pass (aiokafka exercised and assertions satisfied), failure, unsupported capability, unaffected by aiokafka, infrastructure failure, and inconclusive. Record the reason and the client roles for any test that cannot provide independent evidence about aiokafka. Track upstream changes and report additions and changes to applicability. A mock-based diagnostic may help isolate a defect, but real-broker execution is the acceptance evidence for the system-test lab.
