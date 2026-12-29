@@ -252,15 +252,51 @@ def verified_participation(test_name, evidence):
     return True
 
 
-def read_signal_trace(directory):
-    """Retain the upstream SSH signal commands, including final cleanup."""
+def read_fault_evidence(directory):
+    """Extract service starts and SSH signals from the original Ducktape log."""
     logs = [file for file in (directory / "ducktape").glob("**/test_log.debug")
             if not any((directory / parent).is_symlink()
                        for parent in file.relative_to(directory).parents)]
     if len(logs) != 1:
         return []
-    pattern = re.compile(r"Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
-    return [line for line in logs[0].read_text(errors="replace").splitlines() if pattern.search(line)]
+    consumer_start = re.compile(r"Running VerifiableConsumer-\S+ node \d+ on (\S+)")
+    kafka_start = re.compile(r"Attempting to start KafkaService \w+ on \S+@(\S+) with command:")
+    kill = re.compile(r"\S+@(\S+): Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
+    events = []
+    roles = {}
+    teardown = False
+    for line in logs[0].read_text(errors="replace").splitlines():
+        if " - runner_client - " in line and "Tearing down..." in line:
+            teardown = True
+        for pattern, role in ((consumer_start, "consumer"), (kafka_start, "kafka")):
+            if match := pattern.search(line):
+                worker = match[1]
+                roles[worker] = role
+                events.append({"event": "start", "role": role, "worker": worker, "teardown": teardown})
+        if match := kill.search(line):
+            worker, sig, pid = match.groups()
+            events.append({"event": "signal", "role": roles.get(worker, "other"), "worker": worker,
+                           "signal": int(sig), "pid": int(pid), "teardown": teardown, "log": line})
+    return events
+
+
+def verified_faults(test_name, events):
+    if test_name in ("smoke", "group"):
+        return True
+    active = [event for event in events if not event["teardown"]]
+    role = "consumer" if test_name.startswith("consumer-") else "kafka"
+    expected_signal = 9 if "hard" in test_name else 15
+    starts = [event for event in active if event["role"] == role and event["event"] == "start"]
+    signals = [event for event in active if event["role"] == role and event["event"] == "signal"
+               and event["signal"] == expected_signal]
+    if test_name.startswith("consumer-bounce-"):
+        return len(starts) == len(signals) == 18
+    if test_name == "consumer-failure":
+        # The target owner stops first; the other two stop after recovery.
+        return len(starts) == len(signals) == 3
+    if is_replication(test_name) and TESTS[test_name][2]["failure_mode"].endswith("bounce"):
+        return len(starts) == 9 and len(signals) == 5
+    return len(signals) == 1
 
 
 def peak_memory_mib(directory):
@@ -384,17 +420,18 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             (directory / "evidence-error.txt").write_text(f"{exc}\n")
             if status == "passed":
                 status = "inconclusive"
+        fault_evidence = read_fault_evidence(directory)
         if status == "passed":
             if upstream is None or upstream["status"] != "PASS":
                 status = "inconclusive"
-            elif not verified_participation(test_name, evidence):
+            elif not verified_participation(test_name, evidence) or not verified_faults(test_name, fault_evidence):
                 status = "inconclusive"
         elif status == "ducktape_failed" and upstream is None:
             status = "infrastructure_error"
         result = {"test": test_name, "client": consumer, "producer": producer, "consumer": consumer, "status": status,
                   "ducktape_exit_code": returncode, "duration_seconds": round(time.monotonic() - started, 2),
                   "upstream": upstream, "adapter_evidence": evidence,
-                  "upstream_signal_trace": read_signal_trace(directory),
+                  "fault_evidence": fault_evidence,
                   "peak_sampled_container_memory_mib": peak_memory_mib(directory),
                   "cleanup_errors": cleanup_errors}
         write_json(directory / "result.json", result)

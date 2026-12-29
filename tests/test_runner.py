@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from run_suite import read_adapter_evidence, read_signal_trace, verified_participation
+from run_suite import read_adapter_evidence, read_fault_evidence, verified_faults, verified_participation
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
@@ -26,11 +26,19 @@ class RecoveryEvidenceTest(unittest.TestCase):
             counts[1]["started"] += 1
             self.assertFalse(verified_participation("consumer-bounce-all", {"consumer": evidence}))
 
-    def test_signal_trace_retains_real_upstream_commands(self):
+    def test_fault_trace_excludes_teardown_and_liveness_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             log = directory / "ducktape" / "run" / "test_log.debug"
             log.parent.mkdir(parents=True)
-            signal = "worker: Running ssh command: kill -9 123"
-            log.write_text(f"other log line\n{signal}\nworker: Running ssh command: kill -0 123\n")
-            self.assertEqual([signal], read_signal_trace(directory))
+            log.write_text(
+                "Attempting to start KafkaService concurrently on ducker@worker with command: kafka-server-start.sh\n"
+                "ducker@worker: Running ssh command: kill -9 123\n"
+                "ducker@worker: Running ssh command: kill -0 123\n"
+                " - runner_client - log: Tearing down...\n"
+                "ducker@worker: Running ssh command: kill -15 123\n"
+            )
+            events = read_fault_evidence(directory)
+            self.assertEqual(3, len(events))
+            self.assertTrue(verified_faults("replication-hard-shutdown", events))
+            self.assertFalse(verified_faults("replication", events))
