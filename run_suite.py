@@ -260,6 +260,7 @@ def read_fault_evidence(directory):
     if len(logs) != 1:
         return []
     consumer_start = re.compile(r"Running VerifiableConsumer-\S+ node \d+ on (\S+)")
+    producer_start = re.compile(r"Running VerifiableProducer-\S+ node \d+ on (\S+)")
     kafka_start = re.compile(r"Attempting to start KafkaService \w+ on \S+@(\S+) with command:")
     kill = re.compile(r"\S+@(\S+): Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
     events = []
@@ -268,11 +269,12 @@ def read_fault_evidence(directory):
     for line in logs[0].read_text(errors="replace").splitlines():
         if " - runner_client - " in line and "Tearing down..." in line:
             teardown = True
-        for pattern, role in ((consumer_start, "consumer"), (kafka_start, "kafka")):
+        for pattern, role in ((consumer_start, "consumer"), (producer_start, "producer"),
+                              (kafka_start, "kafka")):
             if match := pattern.search(line):
                 worker = match[1]
                 roles[worker] = role
-                events.append({"event": "start", "role": role, "worker": worker, "teardown": teardown})
+                events.append({"event": "start", "role": role, "worker": worker, "teardown": teardown, "log": line})
         if match := kill.search(line):
             worker, sig, pid = match.groups()
             events.append({"event": "signal", "role": roles.get(worker, "other"), "worker": worker,
@@ -435,7 +437,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                   "peak_sampled_container_memory_mib": peak_memory_mib(directory),
                   "cleanup_errors": cleanup_errors}
         write_json(directory / "result.json", result)
-        print(json.dumps(result), flush=True)
+        print(json.dumps({key: value for key, value in result.items() if key != "fault_evidence"}), flush=True)
     return result
 
 
