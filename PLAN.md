@@ -2,7 +2,7 @@
 
 ## Goal
 
-Integrate the full Apache Kafka system test suite with aiokafka. Discover and account for every upstream scenario and parameter combination. Execute all applicable scenarios with aiokafka participating in the operation being validated. Preserve the independent upstream assertions and use real brokers, client processes and real faults. The most valuable evidence concerns distributed behavior that the existing aiokafka suite cannot fully exercise with mocks or a single broker.
+Integrate the full Apache Kafka system test suite with aiokafka. Discover and account for every upstream scenario and parameter combination under the default `tests/kafkatest/` entry point, including benchmarks and service sanity checks. Execute all applicable scenarios with aiokafka participating in the operation being validated. Preserve the independent upstream assertions and use real brokers, client processes and real faults. The most valuable evidence concerns distributed behavior that the existing aiokafka suite cannot fully exercise with mocks or a single broker.
 
 The three input revisions are independent:
 
@@ -62,6 +62,23 @@ Run the original `core/replication_test.py::ReplicationTest.test_replication_wit
 
 Record participation, acknowledgements, send errors, consumed records, commits and results for each combination. The Java-only case is the reference. The mixed cases isolate the client roles, and the all-aiokafka case exercises their interoperability. Keep Kafka's original assertions and the real leader shutdown. The default profile tests the native idempotent producer, whose retry and request ordering controls differ from the Java producer.
 
+## Milestone 3 – suite inventory and applicability
+
+**Status: completed.** The default upstream Ducktape scope contains 1,028 cases across 145 methods in Kafka 4.1.1. The inventory includes 897 main system cases, 74 benchmark cases and 57 sanity checks. Kafka 4.1.0 was also collected and its classification reviewed (1,030 cases, including two upstream-ignored cases).
+
+Acceptance criteria:
+
+- Collect every case through Ducktape's structured loader and independently match every collected context against `ducktape --collect-only --collect-num-nodes`.
+- Preserve the exact case identifier, injected and default parameters, cluster allocation, ignore marker, source location and source hashes.
+- Classify each participating service role and its required capabilities. Distinguish the role whose behavior is tested from supporting or diagnostic clients. Record required broker versions, quorum, feature parameters and identified environmental prerequisites.
+- Generate selectable Java-reference and aiokafka-substitution combinations, with a separate readiness status. Include unsupported scenarios and upstream-ignored cases in the inventory.
+- Retain inventories by revision and compare case additions, removals, source changes and applicability or matrix changes. Use reviewed role mappings for covered revisions and flag other revisions for review.
+- Verify the handoff from a selected configured matrix entry to the existing runner against real brokers.
+
+The initial classification uses reviewed scenario/service mappings and automated parameter-level rules. For Kafka 4.1.1, 353 cases have at least one applicable target role (108 have another target role that cannot yet be covered), 290 have unsupported target capabilities, 320 exercise an operation unaffected by aiokafka, and 65 require review. The inventory enumerates 3,564 matrix entries, including the 1,028 Java references. Ten entries covering three upstream cases have configured runner paths. See [VALIDATION.md](VALIDATION.md) for the actual collection and selection evidence.
+
+Milestone 4 can select classic-group recovery and plaintext replication cases from the inventory. Expand the configured runner beyond the three proof-of-concept profiles, implement missing adapter capabilities, and obtain real fault and client participation evidence for each selected case. The declared worker allocation provides a first scheduling filter. Measure resource usage as larger topologies are introduced.
+
 ## Coverage accounting
 
-The eventual inventory uses explicit outcomes: pass (aiokafka exercised and assertions satisfied), failure, unsupported capability, unaffected by aiokafka, infrastructure failure, and inconclusive. Record the reason and the client roles for any test that cannot provide independent evidence about aiokafka. Track upstream changes and report additions and changes to applicability. A mock-based diagnostic may help isolate a defect, but real-broker execution is the acceptance evidence for the system-test lab.
+The inventory records applicability and execution readiness separately from the outcomes of real test runs. The eventual execution accounting uses explicit outcomes: pass (aiokafka exercised and assertions satisfied), failure, unsupported capability, unaffected by aiokafka, infrastructure failure, and inconclusive. Record the reason and the client roles for any test that cannot provide independent evidence about aiokafka. Track upstream changes and report additions and changes to applicability. A mock-based diagnostic may help isolate a defect, but real-broker execution is the acceptance evidence for the system-test lab.

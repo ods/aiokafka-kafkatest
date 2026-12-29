@@ -75,3 +75,47 @@ The tested producer profile requests idempotence, all acknowledgements and an ef
 
 - The original consumer smoke test passed using `--test smoke --client aiokafka`, confirming the existing command and lifecycle behavior. Local results: `results/20261229T140536Z-37b9f2/`.
 - The original group consumption test passed with `--test group --producer aiokafka --consumer aiokafka`. The producer acknowledged 5,097 records with zero send errors, and three consumers delivered 5,068 records and reported 829 successful explicit commits. The producer remains active through consumer shutdown and stops during teardown, so this scenario checks consumed count, position and committed offset consistency. It also exercises the native non-idempotent producer profile. Local results: `results/20261229T140558Z-4acc21/`.
+
+## Milestone 3 – automated full-suite inventory
+
+On 2026-12-29, the collector ran against the complete default scope of Kafka's `tests/docker/run_tests.sh`, `tests/kafkatest/`, with the existing Docker image and Ducktape 0.12.0. The structured loader's complete test context list matched the independently executed `--collect-only --collect-num-nodes` CLI exactly. Both suite checkouts remained clean. Collection reused the 4.1.1 worker image and launched no Kafka brokers.
+
+| Suite release | Main system cases | Benchmarks | Sanity checks | Total cases | Methods | Upstream ignored |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4.1.1 | 897 | 74 | 57 | 1,028 | 145 | 0 |
+| 4.1.0 | 899 | 74 | 57 | 1,030 | 146 | 2 |
+
+For both releases, all collected cases have a unique ID, a reviewed scenario mapping, a role-level applicability classification, and a Java-reference matrix entry. The 4.1.1 classification is summarized below. The extra 4.1.0 cases are two ignored Streams scenarios.
+
+| Area | Applicable | Unsupported | Unaffected | Needs review | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Client | 54 | 223 | 0 | 20 | 297 |
+| Core | 213 | 45 | 48 | 23 | 329 |
+| Connect | 0 | 0 | 145 | 0 | 145 |
+| Streams | 0 | 0 | 121 | 0 | 121 |
+| Tools | 0 | 0 | 4 | 1 | 5 |
+| Benchmarks | 68 | 6 | 0 | 0 | 74 |
+| Sanity checks | 18 | 16 | 2 | 21 | 57 |
+| **Total** | **353** | **290** | **320** | **65** | **1,028** |
+
+Of the 353 applicable cases, 108 have another target role that is unsupported, unaffected or needs review. The 4.1.1 case inventory has 3,564 planned matrix entries: 1,028 Java references, 2,015 combinations targeting at least one operation under test, and 521 combinations involving supporting clients only. Planned target entries include currently blocked substitutions. Only 10 matrix entries in the three proof-of-concept profiles are currently configured in the runner. Applicability and readiness do not measure pass rate or executed coverage.
+
+The declared cluster allocations range from 2 to 12 workers. There are 446 cases with at most seven allocated workers and 582 with larger allocations. The three previously measured proof-of-concept profiles were feasible on the M1. Benchmarks involving millions of records and resource-intensive larger clusters require separate runtime and memory measurements.
+
+### Cross-release comparison
+
+Kafka 4.1.0 was checked out separately at `13f70256db3c994c590e5d262a7cc50b9e973204`. The changes under `tests/kafkatest` going to 4.1.1 were reviewed. They involve the version constants, a removed ignored Streams test, and the VerifiableProducer sanity check's Java process-version assertion. The same role catalog covers both releases.
+
+The comparison reports two added case IDs, four removed IDs and 52 matching cases with changed fields, including source hashes and the readiness of the three pinned proof-of-concept profiles. Two of the added and two of the removed IDs are the Streams upgrade cases with different explicit snapshot-version parameters. The other two removed IDs are upstream-ignored 4.1.0 Streams cases. No matching case changed applicability. A separate 4.1.0 broker run has not been performed.
+
+### Selection handoff to real Kafka
+
+Selected an entry for `OffsetValidationTest.test_group_consumption` from the generated inventory with `producer=aiokafka`, `consumer=java`, and readiness `runner_configured`. Executed the emitted `runner_args` with the existing proof-of-concept runner. The unmodified upstream scenario passed against real brokers. The aiokafka producer independently recorded one startup, one shutdown, 5,410 acknowledged records and zero send errors. The full case took 40.76 seconds, with a sampled peak aggregate container memory of 1,643.6 MiB and zero cleanup errors. This also completes the remaining group producer/consumer configuration from milestone 2.
+
+Ten inventory regression checks passed, covering exact configuration matching, unsupported protocol and transaction requirements, historical Java-client parameters, supporting versus target participation, ignored cases, benchmark and sanity-check roles, stable case identity, selection, and comparison. Full-scope collection verified both releases independently against the Ducktape CLI. The Docker worker and network checks confirmed successful cleanup after the real test.
+
+Local evidence (ignored by Git):
+
+- `results/20261229T144207Z-inventory-062b7d/` — Kafka 4.1.1 raw collection, classified inventory, summary, selected consumer entries and `compare-from-kafka-4.1.0.json`.
+- `results/20261229T144222Z-inventory-e7301d/` — Kafka 4.1.0 raw collection, classified inventory and summary.
+- `results/20261229T143652Z-0446f5/` — actual selected group test's upstream report, adapter events, resource samples and summary.

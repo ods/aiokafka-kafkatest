@@ -44,7 +44,65 @@ Select `java`, `aiokafka` or `both` independently for `--producer` and `--consum
 
 The first combination uses Kafka 4.1.1 and Ducktape 0.12.0. Select `--suite-dir` and `--suite-ref` to use another clean Apache Kafka checkout/revision, `--broker-image` to select the released broker binaries, and `--aiokafka-ref` to select a client commit or tag. The default Kafka broker image is pinned by digest. Other combinations require compatible upstream test dependencies, broker binaries and client capabilities; mixed-version clusters are planned for later milestones.
 
-### Results
+## Full-suite inventory
+
+The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
+
+```bash
+python3 suite_inventory.py collect \
+  --aiokafka-source ../aiokafka \
+  --aiokafka-ref b307235066732c28d3a0a09e4c710837575832fc
+```
+
+Kafka 4.1.1 contains **1,028 cases across 145 methods** in the default scope, including 897 main system cases, 74 benchmarks and 57 sanity checks. Each inventory preserves the previously pinned version inputs and the classifier source hashes in a distinct `results/<run-id>-inventory-<id>/` directory.
+
+| Applicability | Cases | Meaning |
+| --- | ---: | --- |
+| `applicable` | 353 | At least one target role is a candidate for independent aiokafka validation |
+| `unsupported` | 290 | The target roles require unsupported aiokafka capabilities |
+| `unaffected` | 320 | A different implementation or Kafka tool is the operation under test |
+| `needs_review` | 65 | A faithful client contract, assertion mapping or capability assessment needs review |
+
+These are applicability classifications for the reviewed aiokafka revision, separate from execution outcomes. Of the 353 applicable cases, 108 also contain a target role that is unsupported, unaffected or requires review. For example, an aiokafka read-committed consumer can participate in a transaction scenario while the transactional message copier continues to run Java. The roles and proposed substitutions are explicit in each record. Supporting workload and diagnostic roles receive separate participation labels. Benchmarks report performance measurements and deserve separate interpretation from correctness assertions.
+
+Each inventory contains:
+
+- `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
+- `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. Ten entries are currently configured in the real-broker runner. Other entries retain an explicit adapter, capability, review or runner blocker.
+
+The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
+
+### Select execution plans
+
+Use the path printed by `collect` for subsequent offline queries. For example, select the configured consumer target combinations that require up to seven workers:
+
+```bash
+python3 suite_inventory.py select results/<inventory-run-id>/inventory.json \
+  --suite-area tests --max-workers 7 --readiness runner_configured \
+  --coverage target --client consumer=aiokafka
+```
+
+Filters include `--case` (case-ID substring), `--suite-area` (`tests`, `benchmarks`, `sanity_checks`), `--parameters` (JSON object of effective parameters), `--applicability`, `--readiness`, `--coverage`, `--client ROLE=CLIENT` and `--max-workers`. The output is a JSON execution selection. Configured entries include exact `runner_args` for `run_poc.py`. The remaining entries are planning data for later adapter and infrastructure work. No test execution occurs during selection.
+
+### Collect and compare another suite revision
+
+```bash
+python3 suite_inventory.py collect \
+  --aiokafka-source ../aiokafka \
+  --aiokafka-ref b307235066732c28d3a0a09e4c710837575832fc \
+  --suite-dir .work/kafka-4.1.0 --suite-ref 4.1.0
+
+python3 suite_inventory.py compare \
+  results/<older-inventory-run-id>/inventory.json \
+  results/<newer-inventory-run-id>/inventory.json
+```
+
+This produces added and removed case IDs and changed fields for matching cases, including source hashes, parameter defaults, topology, role classification and execution matrix. The broker image and aiokafka source revision can be selected independently. A different suite/broker pair may require additional runner support before cases become executable. See [VALIDATION.md](VALIDATION.md) for the validated cross-release comparison.
+
+Run the inventory logic checks with `python3 -m unittest discover -s tests`.
+
+## Real-broker run results
 
 Each invocation creates a distinct `results/<run-id>/` directory containing:
 
