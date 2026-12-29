@@ -330,6 +330,11 @@ def verified_participation(test_name, evidence):
             counts["started"] != counts["stopped"] for counts in workers
         ):
             return False
+        if test_name.startswith("static-consumer-rejoin-") and not any(
+            len({entry["coordinator"] for entry in sequence}) > 1
+            for sequence in consumer["coordinator_discoveries"].values()
+        ):
+            return False
         if test_name.startswith("static-fencing-"):
             return consumer["fenced"] == TESTS[test_name][2]["num_conflict_consumers"] and consumer["assignments"] >= 3
         commits = consumer["auto_commits"] if TESTS[test_name][2].get("enable_autocommit") or is_console(test_name) else consumer["successful_commits"]
@@ -393,7 +398,10 @@ def verified_faults(test_name, events):
     if test_name.startswith(("static-consumer-bounce-", "dynamic-consumer-bounce-")):
         return len(starts) == len(signals) == 13
     if test_name.startswith("static-consumer-rejoin-"):
-        return len(starts) == 5 and len(signals) == 2
+        consumer_events = [event for event in active if event["role"] == "consumer"]
+        return (len(starts) == 5 and len(signals) == 2
+                and sum(event["event"] == "start" for event in consumer_events) == 6
+                and sum(event["event"] == "signal" and event["signal"] == 15 for event in consumer_events) == 3)
     if test_name.startswith("static-fencing-"):
         return sum(event["event"] == "start" and event["role"] == "consumer" for event in active) == sum(consumer_lifetimes(test_name))
     if test_name == "broker-rolling-bounce":
