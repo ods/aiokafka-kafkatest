@@ -251,6 +251,19 @@ def read_upstream_result(directory, test_path, parameters):
             "duration_seconds": test["run_time_seconds"]}
 
 
+def read_coordinator_discoveries(directory):
+    """Native aiokafka coordinator discovery messages from retained service logs."""
+    discoveries = {}
+    pattern = re.compile(r"Discovered coordinator (\d+) for group (\S+)")
+    for file in sorted((directory / "ducktape").glob("**/verifiable_consumer.stdout")):
+        if any((directory / parent).is_symlink() for parent in file.relative_to(directory).parents):
+            continue
+        matches = pattern.findall(file.read_text(errors="replace"))
+        if matches:
+            discoveries[file.parent.name] = [{"coordinator": int(node), "group": group} for node, group in matches]
+    return discoveries
+
+
 def read_adapter_evidence(directory, role):
     worker_events = {
         file.name: [json.loads(line) for line in file.read_text().splitlines()]
@@ -280,6 +293,7 @@ def read_adapter_evidence(directory, role):
             auto_commits=sum(event.get("name") == "auto_commit_success" for event in events),
             fenced=sum(event.get("name") == "consumer_fenced" for event in events),
             assignments=sum(event.get("name") == "partitions_assigned" for event in events),
+            coordinator_discoveries=read_coordinator_discoveries(directory),
         )
     return evidence
 

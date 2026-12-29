@@ -123,12 +123,13 @@ async def produce(args):
         while not stop.is_set() and (args.max_messages == -1 or number < args.max_messages):
             value = str(number) if args.value_prefix is None else f"{args.value_prefix}.{number}"
             key = None if args.repeating_keys is None else str(number % args.repeating_keys)
+            record_timestamp = timestamp
+            if timestamp is not None:
+                # Match the upstream VerifiableProducer timestamp progression.
+                timestamp += int((loop.time() - start_time) * 1000)
             try:
                 delivery = await producer.send(args.topic, value=value.encode(), key=None if key is None else key.encode(),
-                                               timestamp_ms=timestamp)
-                if timestamp is not None:
-                    # Match the upstream VerifiableProducer timestamp progression.
-                    timestamp += int((loop.time() - start_time) * 1000)
+                                               timestamp_ms=record_timestamp)
             except Exception as exc:
                 send_error(emit, args.topic, key, value, exc)
             else:
