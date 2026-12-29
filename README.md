@@ -19,7 +19,7 @@ The producer milestone adds `ReplicationTest.test_replication_with_broker_failur
 Requirements are Docker (running with access to the daemon), Git and Python 3.11 or newer. No host Java or Ducktape installation is needed. The runner downloads the pinned Kafka test suite if necessary and builds a Linux worker image from the released Kafka distribution and an exported revision of your aiokafka source checkout.
 
 ```bash
-python3 run_poc.py \
+python3 run_suite.py \
   --aiokafka-source ../aiokafka \
   --aiokafka-ref b307235066732c28d3a0a09e4c710837575832fc
 ```
@@ -29,7 +29,7 @@ By default this runs the smoke and group cases with Java and aiokafka consumers,
 Run only the replication matrix:
 
 ```bash
-python3 run_poc.py --aiokafka-source ../aiokafka \
+python3 run_suite.py --aiokafka-source ../aiokafka \
   --test replication --producer both --consumer both
 ```
 
@@ -83,7 +83,7 @@ python3 suite_inventory.py select results/<inventory-run-id>/inventory.json \
   --coverage target --client consumer=aiokafka
 ```
 
-Filters include `--case` (case-ID substring), `--suite-area` (`tests`, `benchmarks`, `sanity_checks`), `--parameters` (JSON object of effective parameters), `--applicability`, `--readiness`, `--coverage`, `--client ROLE=CLIENT` and `--max-workers`. The output is a JSON execution selection. Configured entries include exact `runner_args` for `run_poc.py`. The remaining entries are planning data for later adapter and infrastructure work. No test execution occurs during selection.
+Filters include `--case` (case-ID substring), `--suite-area` (`tests`, `benchmarks`, `sanity_checks`), `--parameters` (JSON object of effective parameters), `--applicability`, `--readiness`, `--coverage`, `--client ROLE=CLIENT` and `--max-workers`. The output is a JSON execution selection. Configured entries include exact `runner_args` for `run_suite.py`. The remaining entries are planning data for later adapter and infrastructure work. No test execution occurs during selection.
 
 ### Collect and compare another suite revision
 

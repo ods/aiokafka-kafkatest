@@ -11,7 +11,7 @@ import subprocess
 
 from inventory.classify import STATUSES, classify
 from inventory.query import compare, select
-from run_poc import (BROKER_IMAGE, ROOT, SUITE_REF, WORK, Docker, build_image,
+from run_suite import (BROKER_IMAGE, ROOT, SUITE_REF, WORK, Docker, build_image,
                      prepare_suite, revision, write_json)
 
 

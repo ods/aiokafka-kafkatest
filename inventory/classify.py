@@ -6,7 +6,7 @@ from itertools import product
 import json
 
 from inventory.rules import FILES, METHODS, Role, Scenario
-from run_poc import BROKER_IMAGE, SUITE_REF, TESTS
+from run_suite import BROKER_IMAGE, SUITE_REF, TESTS
 
 REVIEWED_SUITE = "be816b82d25370ceac697ccf7c88cea873e9b4e3"
 REVIEWED_SUITES = {REVIEWED_SUITE, "13f70256db3c994c590e5d262a7cc50b9e973204"}

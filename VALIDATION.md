@@ -28,7 +28,7 @@ The durations include case setup, execution and cleanup. The memory figures are 
 ## Reproduction and evidence
 
 ```bash
-python3 run_poc.py \
+python3 run_suite.py \
   --aiokafka-source ../aiokafka \
   --aiokafka-ref b307235066732c28d3a0a09e4c710837575832fc
 ```
@@ -61,7 +61,7 @@ The largest sampled aggregate container memory was about 1.84 GiB. See the limit
 ### Reproduction
 
 ```bash
-python3 run_poc.py \
+python3 run_suite.py \
   --aiokafka-source ../aiokafka \
   --aiokafka-ref b307235066732c28d3a0a09e4c710837575832fc \
   --test replication --producer both --consumer both

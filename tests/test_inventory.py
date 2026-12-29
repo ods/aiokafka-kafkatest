@@ -5,7 +5,7 @@ import unittest
 
 from inventory.classify import REVIEWED_CLIENT, REVIEWED_SUITE, case_key, classify
 from inventory.query import compare, select
-from run_poc import BROKER_IMAGE, TESTS
+from run_suite import BROKER_IMAGE, TESTS
 
 INPUTS = {"kafka_suite_revision": REVIEWED_SUITE, "aiokafka_revision": REVIEWED_CLIENT,
           "kafka_broker_image": BROKER_IMAGE, "suite_checkout": "/suite", "aiokafka_source": "/client"}
