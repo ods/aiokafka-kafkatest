@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Run unchanged Apache Kafka system tests against Java or aiokafka clients."""
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parent
+WORK = ROOT / ".work"
+SUITE_REF = "be816b82d25370ceac697ccf7c88cea873e9b4e3"
+BROKER_IMAGE = "apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40"
+TESTS = {
+    "smoke": (
+        "client/pluggable_test.py::PluggableConsumerTest.test_start_stop",
+        4,
+        {"metadata_quorum": "ISOLATED_KRAFT"},
+    ),
+    "group": (
+        "client/consumer_test.py::OffsetValidationTest.test_group_consumption",
+        7,
+        {"metadata_quorum": "ISOLATED_KRAFT", "group_protocol": "classic"},
+    ),
+}
+CLIENT_GLOBALS = {
+    "VerifiableConsumer": {
+        "class": "kafkatest.services.verifiable_client.VerifiableClientApp",
+        "exec_cmd": "python3 -u /adapters/verifiable_consumer.py --event-log /home/ducker/aiokafka-events.jsonl",
+        "pids": "pgrep -f '^python3 -u /adapters/verifiable_consumer.py '",
+        "kill_signal": 15,
+    }
+}
+
+
+def run(command, **kwargs):
+    return subprocess.run(command, check=True, text=True, **kwargs)
+
+
+def revision(path, ref):
+    return run(["git", "-C", str(path), "rev-parse", f"{ref}^{{commit}}"], capture_output=True).stdout.strip()
+
+
+def prepare_suite(path, ref):
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix="suite-") as temp:
+            checkout = Path(temp) / "kafka"
+            if len(ref) == 40 and all(character in "0123456789abcdef" for character in ref.lower()):
+                checkout.mkdir()
+                run(["git", "-C", str(checkout), "init", "--quiet"])
+                run(["git", "-C", str(checkout), "fetch", "--depth", "1", "https://github.com/apache/kafka.git", ref])
+                run(["git", "-C", str(checkout), "checkout", "--detach", "FETCH_HEAD"])
+            else:
+                branch = [] if ref == "HEAD" else ["--branch", ref]
+                run(["git", "clone", "--depth", "1", *branch, "https://github.com/apache/kafka.git", str(checkout)])
+            checkout.rename(path)
+    expected = revision(path, ref) if ref != "HEAD" else revision(path, "HEAD")
+    head = revision(path, "HEAD")
+    if expected != head:
+        raise ValueError(f"Kafka suite directory {path} is at {head}, expected {expected}")
+    status = run(["git", "-C", str(path), "status", "--porcelain", "--", "tests"], capture_output=True).stdout
+    if status:
+        raise ValueError(f"Kafka tests in {path} have local changes")
+    return head
+
+
+def docker_env():
+    env = os.environ.copy()
+    if not shutil.which("docker"):
+        desktop_bin = Path("/Applications/Docker.app/Contents/Resources/bin")
+        if (desktop_bin / "docker").is_file():
+            env["PATH"] = str(desktop_bin) + os.pathsep + env["PATH"]
+    return env
+
+
+class Docker:
+    def __init__(self):
+        self.env = docker_env()
+
+    def run(self, *args, **kwargs):
+        kwargs.setdefault("timeout", 45)
+        return subprocess.run(["docker", *args], env=self.env, text=True, **kwargs)
+
+    def checked(self, *args, **kwargs):
+        return self.run(*args, check=True, **kwargs)
+
+    def output(self, *args):
+        return self.checked(*args, capture_output=True).stdout.strip()
+
+
+def build_image(docker, args, client_ref, result_root):
+    label = hashlib.sha256(f"{args.broker_image}:{client_ref}".encode()).hexdigest()[:16]
+    image = f"aiokafka-kafkatest-poc:{label}"
+    with tempfile.TemporaryDirectory(dir=WORK, prefix="build-") as temp:
+        archive = Path(temp) / "aiokafka.tar"
+        run(["git", "-C", str(args.aiokafka_source), "archive", "--format=tar", f"--output={archive}", client_ref])
+        print(f"Building worker image {image}; log: {result_root / 'build.log'}", flush=True)
+        with (result_root / "build.log").open("w") as log:
+            docker.checked("build", "--progress=plain", "-f", str(ROOT / "docker/Dockerfile"),
+                           "--build-arg", f"KAFKA_IMAGE={args.broker_image}", "-t", image, temp,
+                           stdout=log, stderr=subprocess.STDOUT, timeout=1200)
+    return image
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2) + "\n")
+
+
+def cluster_file(path, workers):
+    nodes = []
+    for worker in workers:
+        nodes.append({
+            "externally_routable_ip": worker,
+            "ssh_config": {
+                "host": worker, "hostname": worker, "port": 22,
+                "user": "ducker", "identityfile": "/home/ducker/.ssh/id_rsa", "password": "",
+            },
+        })
+    write_json(path, {"nodes": nodes})
+
+
+def collect_worker_logs(docker, workers, directory):
+    for worker in workers:
+        with (directory / f"{worker}.container.log").open("w") as log:
+            docker.run("logs", worker, stdout=log, stderr=subprocess.STDOUT)
+        docker.run("cp", f"{worker}:/home/ducker/aiokafka-events.jsonl",
+                   str(directory / f"{worker}.events.jsonl"), capture_output=True)
+
+
+def read_upstream_result(directory, test_path, parameters):
+    reports = list((directory / "ducktape").glob("*/report.json"))
+    reports = [report for report in reports if not report.parent.is_symlink()]
+    if len(reports) != 1:
+        return None
+    report = json.loads(reports[0].read_text())
+    _, test_symbol = test_path.split("::", 1)
+    cls_name, method_name = test_symbol.split(".")
+    tests = report["results"]
+    if len(tests) != 1:
+        return None
+    test = tests[0]
+    if (test["cls_name"], test["function_name"], test["injected_args"]) != (cls_name, method_name, parameters):
+        return None
+    return {"test_id": test["test_id"], "status": test["test_status"],
+            "duration_seconds": test["run_time_seconds"]}
+
+
+def read_adapter_evidence(directory):
+    events = [json.loads(line) for file in directory.glob("*.events.jsonl")
+              for line in file.read_text().splitlines()]
+    return {
+        "started": sum(event.get("name") == "startup_complete" and event.get("client") == "aiokafka" for event in events),
+        "stopped": sum(event.get("name") == "shutdown_complete" for event in events),
+        "records_consumed": sum(event["count"] for event in events if event.get("name") == "records_consumed"),
+        "successful_commits": sum(event.get("name") == "offsets_committed" and bool(event.get("success")) for event in events),
+    }
+
+
+def peak_memory_mib(directory):
+    samples = directory / "resources.jsonl"
+    if not samples.exists():
+        return None
+    factors = {"B": 1 / 1024**2, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024, "TiB": 1024**2}
+    peak = 0.0
+    for line in samples.read_text().splitlines():
+        sample_total = 0.0
+        for container in json.loads(line)["containers"]:
+            usage = container["MemUsage"].split(" / ")[0]
+            for unit, factor in reversed(factors.items()):
+                if usage.endswith(unit):
+                    sample_total += float(usage[:-len(unit)]) * factor
+                    break
+        peak = max(peak, sample_total)
+    return round(peak, 1) if peak else None
+
+
+def run_case(docker, image, suite, test_name, client, result_root, timeout):
+    test_path, node_count, parameters = TESTS[test_name]
+    directory = result_root / f"{test_name}-{client}"
+    directory.mkdir()
+    prefix = f"aiokafka-poc-{uuid.uuid4().hex[:10]}"
+    network = prefix
+    workers = [f"{prefix}-worker-{number:02d}" for number in range(1, node_count + 1)]
+    driver = f"{prefix}-driver"
+    created = []
+    network_created = False
+    started = time.monotonic()
+    status, returncode = "infrastructure_error", None
+    cluster_file(directory / "cluster.json", workers)
+    globals_config = CLIENT_GLOBALS if client == "aiokafka" else {}
+    command = ["ducktape", "--cluster-file", "/results/cluster.json",
+               "--results-root", "/results/ducktape", "--globals", json.dumps(globals_config),
+               "--parameters", json.dumps(parameters),
+               f"/suite/tests/kafkatest/tests/{test_path}"]
+    write_json(directory / "command.json", command)
+    print(f"Running {test_name} with {client} ({node_count} workers); {directory}", flush=True)
+    try:
+        docker.checked("network", "create", network, stdout=subprocess.DEVNULL)
+        network_created = True
+        for worker in workers:
+            docker.checked("run", "-d", "--init", "--network", network, "--hostname", worker,
+                           "--name", worker, "--memory", "1200m", "--memory-swap", "1200m",
+                           "--mount", f"type=bind,src={ROOT / 'adapters'},dst=/adapters,readonly",
+                           image, stdout=subprocess.DEVNULL)
+            created.append(worker)
+
+        docker.checked("run", "-d", "--init", "--network", network, "--name", driver,
+                       "--memory", "800m", "--memory-swap", "800m",
+                       "--mount", f"type=bind,src={suite},dst=/suite,readonly",
+                       "--mount", f"type=bind,src={directory},dst=/results",
+                       image, "sleep", "infinity", stdout=subprocess.DEVNULL)
+        created.append(driver)
+        # Do not begin the scenario until the isolated SSH workers are usable.
+        for worker in workers:
+            for attempt in range(20):
+                ssh = docker.run("exec", driver, "ssh", "-i", "/home/ducker/.ssh/id_rsa", "-o", "BatchMode=yes",
+                                 "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=2",
+                                 f"ducker@{worker}", "true", capture_output=True)
+                if ssh.returncode == 0:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError(f"SSH unavailable on {worker}: {ssh.stderr.strip()}")
+
+        with (directory / "console.log").open("w") as log, (directory / "resources.jsonl").open("w") as resources:
+            process = subprocess.Popen(["docker", "exec", driver, *command], env=docker.env,
+                                       stdout=log, stderr=subprocess.STDOUT, text=True)
+            deadline = time.monotonic() + timeout
+            while process.poll() is None:
+                sample = docker.run("stats", "--no-stream", "--format", "{{json .}}", *created, capture_output=True)
+                if sample.returncode == 0:
+                    resources.write(json.dumps({"timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
+                                                "containers": [json.loads(line) for line in sample.stdout.splitlines()]}) + "\n")
+                    resources.flush()
+                if time.monotonic() >= deadline:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    status = "timeout"
+                    break
+                time.sleep(2)
+            else:
+                returncode = process.returncode
+                status = "passed" if returncode == 0 else "ducktape_failed"
+    except (subprocess.SubprocessError, RuntimeError) as exc:
+        (directory / "infrastructure-error.txt").write_text(f"{exc}\n")
+        print(f"Infrastructure error: {exc}", flush=True)
+    finally:
+        try:
+            collect_worker_logs(docker, [worker for worker in workers if worker in created], directory)
+        except (OSError, subprocess.SubprocessError) as exc:
+            (directory / "log-collection-error.txt").write_text(f"{exc}\n")
+        cleanup_errors = []
+        cleanup_commands = [("rm", "-f", name) for name in reversed(created)]
+        if network_created:
+            cleanup_commands.append(("network", "rm", network))
+        for cleanup_command in cleanup_commands:
+            try:
+                docker.checked(*cleanup_command, capture_output=True, timeout=15)
+            except (OSError, subprocess.SubprocessError) as exc:
+                cleanup_errors.append(str(exc))
+        upstream, evidence = None, None
+        try:
+            upstream = read_upstream_result(directory, test_path, parameters)
+            if client == "aiokafka":
+                evidence = read_adapter_evidence(directory)
+        except (OSError, ValueError, KeyError) as exc:
+            (directory / "evidence-error.txt").write_text(f"{exc}\n")
+            if status == "passed":
+                status = "inconclusive"
+        if status == "passed":
+            if upstream is None or upstream["status"] != "PASS":
+                status = "inconclusive"
+            elif evidence is not None:
+                expected_consumers = 3 if test_name == "group" else 1
+                if evidence["started"] != expected_consumers or evidence["stopped"] != expected_consumers:
+                    status = "inconclusive"
+                elif test_name == "group" and not (evidence["records_consumed"] and evidence["successful_commits"]):
+                    status = "inconclusive"
+        elif status == "ducktape_failed" and upstream is None:
+            status = "infrastructure_error"
+        result = {"test": test_name, "client": client, "status": status,
+                  "ducktape_exit_code": returncode, "duration_seconds": round(time.monotonic() - started, 2),
+                  "upstream": upstream, "adapter_evidence": evidence,
+                  "peak_sampled_container_memory_mib": peak_memory_mib(directory),
+                  "cleanup_errors": cleanup_errors}
+        write_json(directory / "result.json", result)
+        print(json.dumps(result), flush=True)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--aiokafka-source", type=Path, required=True)
+    parser.add_argument("--aiokafka-ref", default="HEAD")
+    parser.add_argument("--suite-dir", type=Path, default=WORK / "kafka-4.1.1")
+    parser.add_argument("--suite-ref", default=SUITE_REF)
+    parser.add_argument("--broker-image", default=BROKER_IMAGE)
+    parser.add_argument("--test", choices=[*TESTS, "all"], default="all")
+    parser.add_argument("--client", choices=["java", "aiokafka", "both"], default="both")
+    parser.add_argument("--timeout", type=int, default=600, help="per-case timeout in seconds")
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    WORK.mkdir(exist_ok=True)
+    suite = args.suite_dir.resolve()
+    suite_ref = prepare_suite(suite, args.suite_ref)
+    client_ref = revision(args.aiokafka_source.resolve(), args.aiokafka_ref)
+    result_root = ROOT / "results" / (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:6])
+    result_root.mkdir(parents=True)
+    docker = Docker()
+    image = build_image(docker, args, client_ref, result_root)
+    write_json(result_root / "inputs.json", {
+        "kafka_suite_revision": suite_ref, "kafka_broker_image": args.broker_image,
+        "aiokafka_revision": client_ref, "worker_image_id": docker.output("image", "inspect", "--format", "{{.Id}}", image),
+        "adapter_sha256": hashlib.sha256((ROOT / "adapters/verifiable_consumer.py").read_bytes()).hexdigest(),
+        "docker_info": docker.output("info", "--format", "{{json .MemTotal}} {{json .NCPU}} {{json .Architecture}}"),
+    })
+    tests = TESTS if args.test == "all" else [args.test]
+    clients = ["java", "aiokafka"] if args.client == "both" else [args.client]
+    summary = []
+    for test in tests:
+        for client in clients:
+            summary.append(run_case(docker, image, suite, test, client, result_root, args.timeout))
+            write_json(result_root / "summary.json", summary)
+    return 0 if all(case["status"] == "passed" and not case["cleanup_errors"] for case in summary) else 1
+
+
+if __name__ == "__main__":
+    # Treat a termination request like Ctrl-C so the active case's finally block runs.
+    signal.signal(signal.SIGTERM, lambda *_: signal.default_int_handler())
+    raise SystemExit(main())
