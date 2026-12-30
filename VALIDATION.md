@@ -387,7 +387,7 @@ Every broker-bounce case killed and restarted all three brokers. In each, the co
 No cleanup errors were reported. Peak sampled container memory across the 24 cases was 2,115.8 MiB and the longest resource-sampling gap was 4.62 seconds. Logs, reports, events and resource samples are retained in `results/20261230T105752Z-2fc441/`. All 146 configured combinations have now been executed, and 142 have passed at least once under normal settings. The four unresolved combinations are the milestone 4 rolling-broker and two-conflict stable-fencing cases described above.
 
 
-### Multi-partition transaction profiles (implementation only)
+### Multi-partition transaction profiles
 
 The four upstream `TransactionsTest.test_transactions` cases with `check_order=False`, isolated KRaft, classic groups, transaction protocol v1 and group-ID offset commits are configured. Each uses nine allocated workers, 100,000 seed records, two input partitions, three output partitions, two assigned-partition copiers with distinct transactional IDs and a shared consumer group, and both verifying consumers in `read_committed` mode. Both copiers preserve their input partition when producing. The unchanged upstream assertions validate record-set equality and absence of duplicates in both output streams.
 
@@ -399,4 +399,10 @@ Pre-execution checks passed:
 - All 22 local unit tests passed, including independent progress reconciliation for uneven partition sizes, an interrupted commit on one copier, missing or misattributed completion, inconsistent partition identity and incorrect delivery totals.
 - Reprocessed the retained fault evidence from all 24 ordered restart cases in `results/20261230T105752Z-2fc441/` and the aiokafka copier events from the 12 cases that used it. All satisfied the generalized evidence checks.
 
-No new system test executions have started. Of the 178 configured combinations, 146 have been executed previously, 142 have passed at least once under normal settings, four have no passing result, and 32 are pending. The next execution step is the four Java references, followed by the 28 combinations involving aiokafka.
+All four Java references passed in `results/20261230T145232Z-f41abe/`. The full matrix then passed in `results/20261230T151226Z-56063a/`, including the 28 combinations involving aiokafka and four repeated Java references. All 32 cases passed the upstream assertions and runner evidence checks. Both `read_committed` consumers in every case received 100,000 records. An independent audit of all 64 retained console streams confirmed that each contained every integer from 0 through 99,999 exactly once. Every aiokafka seed producer acknowledged 100,000 records without send errors. The cases recorded between 44 and 96 successful random aborts each.
+
+All 16 broker-bounce matrix cases restarted three brokers. In each, both copiers were active at the first shutdown and both finished before the second shutdown. These runs exercise copying during the first outage and delivery after all three restarts. They do not establish active copying through the second or third broker restart.
+
+All 16 copier-bounce matrix cases restarted each of the two copiers at least twice. In 14 cases each copier restarted three times. In the remaining two cases one copier restarted twice and the other three times, because upstream skips restarting a copier that has already completed. All aiokafka copier histories passed the per-partition transaction and final broker-offset checks.
+
+Peak sampled container memory across the 32 matrix cases was 2,591.5 MiB, and the maximum resource-sampling gap was 4.36 seconds. No cleanup errors were reported. All 178 configured combinations have now been executed. Of these, 174 have passed at least once under normal settings. The four remaining combinations without a passing result are the milestone 4 rolling-broker and two-conflict stable-fencing cases described above.

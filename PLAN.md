@@ -107,7 +107,7 @@ The runner supports the existing two producer implementations for seeding and th
 
 **Transaction step 4 – multi-partition copying.** Configure the four remaining `check_order=False` parameterizations with isolated KRaft, classic consumer groups, transaction protocol v1 and group-ID-based transactional offset commits. Retain the original 100,000-message seed, two input partitions, three output partitions, and two independent assigned-partition copiers. Reconcile per-partition progress, process lifetimes, commits and final offsets independently, and check total delivery to both verifying consumers with the original equality and duplicate assertions. Validate each Java reference before the seven aiokafka substitutions for each case.
 
-**Status:** the four profiles and partition-aware runner checks are implemented. The full inventory now has 178 configured combinations across 37 profiles. All 32 new combinations await execution against real brokers. See [VALIDATION.md](VALIDATION.md) for the pre-execution checks.
+**Status:** all 32 combinations passed against real brokers, including the four Java references and 28 involving aiokafka. Both copiers were active during the first broker shutdown but finished before the second. Each copier restarted two or three times in the copier-bounce runs. The full inventory has 178 configured combinations across 37 profiles. See [VALIDATION.md](VALIDATION.md) for the results and timing limits.
 
 ## Coverage accounting
 

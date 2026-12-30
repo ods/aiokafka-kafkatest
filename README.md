@@ -135,7 +135,9 @@ All eight client combinations passed for each of the three profiles. See [VALIDA
 
 The corresponding `transactions-multipartition-*` profiles set upstream `check_order=False`. They seed 100,000 records across two input partitions, use two independent assigned-partition copiers sharing a group ID with distinct transactional IDs, and create three output partitions. Each copier preserves its input partition when producing. The upstream assertions check record-set equality and absence of duplicates for both read-committed consumers. The runner verifies the two copier identities, tracks their restarts separately, and for aiokafka copiers reconciles each partition's committed offsets with their actual final positions. The partition totals must add up to 100,000. The original test may skip a copier restart if that copier has completed, so the runner requires at least one actual restart across the two copiers for client-bounce profiles. Broker-bounce profiles require an actual outage while at least one copier is active.
 
-The four multi-partition profiles are configured and awaiting real-broker validation. Start with the four Java reference combinations:
+All eight client combinations passed for each multi-partition profile. Both copiers were active at the first broker shutdown and finished before the second. Each copier restarted two or three times in the copier-bounce profiles. See [VALIDATION.md](VALIDATION.md) for the results and timing limits.
+
+Run the four Java reference combinations:
 
 ```bash
 python3 run_suite.py --aiokafka-source ../aiokafka \
@@ -171,7 +173,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 178 entries across 37 profiles, including eight combinations for each of the four ordered and four multi-partition transaction profiles. The 32 multi-partition combinations await execution. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 178 entries across 37 profiles, including eight combinations for each of the four ordered and four multi-partition transaction profiles. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 
