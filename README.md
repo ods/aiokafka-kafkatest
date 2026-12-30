@@ -164,7 +164,9 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
   --producer java --consumer java --transactional-copier java
 ```
 
-Use `--transactional-copier both` to include the aiokafka copier wherever its contract is supported. An explicit aiokafka copier selection for a new profile is rejected before setup. The runner verifies the actual group-metadata option at each copier start and the transaction protocol used to stage offsets from each Java copier's log, in addition to the existing delivery and fault checks. The group-metadata variants still use manual assignment. The new 96 combinations are awaiting their first real-broker execution.
+Use `--transactional-copier both` to include the aiokafka copier wherever its contract is supported. An explicit aiokafka copier selection for a new profile is rejected before setup. The runner verifies the actual group-metadata option at each copier start and the transaction protocol used to stage offsets from each Java copier's log, in addition to the existing delivery and fault checks. The group-metadata variants still use manual assignment. The 96 new combinations are undergoing real-broker validation.
+
+For isolated KRaft, the driver bridge forwards the requested transaction version to the isolated controller before its storage is formatted. This corrects the upstream service setup for transaction-v2 scenarios. See [VALIDATION.md](VALIDATION.md) for the observed protocol evidence.
 
 ## Full-suite inventory
 

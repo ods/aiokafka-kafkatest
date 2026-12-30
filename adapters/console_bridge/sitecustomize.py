@@ -10,11 +10,19 @@ import signal
 
 from ducktape.cluster.remoteaccount import RemoteAccount
 from kafkatest.services.console_consumer import ConsoleConsumer
+from kafkatest.services.kafka import KafkaService
 
 
 original_start_cmd = ConsoleConsumer.start_cmd
 original_java_pids = RemoteAccount.java_pids
 original_kill = RemoteAccount.kill_java_processes
+original_kafka_init = KafkaService.__init__
+
+
+def kafka_init(self, *args, **kwargs):
+    original_kafka_init(self, *args, **kwargs)
+    if self.use_transactions_v2 and self.controller_quorum is not self:
+        self.controller_quorum.use_transactions_v2 = True
 
 
 def start_cmd(self, node):
@@ -51,3 +59,6 @@ if os.environ.get("AIOKAFKA_CONSOLE_CLIENT", "aiokafka") == "aiokafka":
 
 if os.environ.get("AIOKAFKA_TRANSACTIONAL_COPIER") == "aiokafka":
     import transactional_copier_bridge
+
+if os.environ.get("KAFKATEST_FIX_ISOLATED_TRANSACTION_VERSION") == "1":
+    KafkaService.__init__ = kafka_init

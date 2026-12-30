@@ -846,7 +846,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         if is_transaction(test_name) or (is_console(test_name) and consumer == "aiokafka"):
             console_bridge = ["--env", "PYTHONPATH=/suite/tests:/adapters/console_bridge",
                               "--env", f"AIOKAFKA_CONSOLE_CLIENT={consumer}",
-                              "--env", f"AIOKAFKA_TRANSACTIONAL_COPIER={transactional_copier}"]
+                              "--env", f"AIOKAFKA_TRANSACTIONAL_COPIER={transactional_copier}",
+                              "--env", "KAFKATEST_FIX_ISOLATED_TRANSACTION_VERSION=1"]
         docker.checked("run", "-d", "--init", "--network", network, "--name", driver, *console_bridge,
                        "--mount", f"type=bind,src={ROOT / 'adapters'},dst=/adapters,readonly",
                        "--memory", "800m", "--memory-swap", "800m",
