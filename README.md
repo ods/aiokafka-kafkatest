@@ -103,7 +103,7 @@ The optional diagnostic setting is recorded in the run inputs and per-case resul
 
 ### Transaction scenarios
 
-The `transactions-ordered-broker-bounce` profile uses the original `TransactionsTest.test_transactions` ordered, classic-group, transaction-v1 case. It checks both concurrent and subsequent `read_committed` consumption of a transactional copy of 33,333 seed messages while brokers restart. Kafka's Java transactional copier performs the copy with random aborts. The seed producer and both verifying consumers can be selected independently. The first step implements their runner integration and evidence collection; see [VALIDATION.md](VALIDATION.md) for execution status.
+The `transactions-ordered-broker-bounce` profile uses the original `TransactionsTest.test_transactions` ordered, classic-group, transaction-v1 case. It checks both concurrent and subsequent `read_committed` consumption of a transactional copy of 33,333 seed messages while brokers restart. Kafka's Java transactional copier performs the copy with random aborts. The seed producer and both verifying consumers can be selected independently. All four combinations passed; see [VALIDATION.md](VALIDATION.md) for evidence and coverage limits.
 
 Run the Java reference:
 

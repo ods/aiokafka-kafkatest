@@ -296,9 +296,9 @@ The upstream Java copier enables random transaction aborts while copying 33,333 
 | Producer | Consumer | Transactional copier | Outcome |
 | --- | --- | --- | --- |
 | Java | Java | Java | PASS |
-| Java | aiokafka | Java | Pending |
-| aiokafka | Java | Java | Pending |
-| aiokafka | aiokafka | Java | Pending |
+| Java | aiokafka | Java | PASS |
+| aiokafka | Java | Java | PASS |
+| aiokafka | aiokafka | Java | PASS |
 
 The initial all-Java reference passed the upstream assertions, but the runner marked it inconclusive because the upstream console service removed stdout during cleanup before it could be collected independently. The driver now enables the existing Ducktape log collection for console stdout and stderr. The repeated reference passed both upstream assertions and runner evidence checks. Three distinct brokers restarted cleanly, the copier completed, and both retained console streams contained the full sequence from 0 to 33,332 in order. The copier logged 45 successful commit and 30 successful abort `EndTxn` responses. Peak sampled memory was 1,914.5 MiB, the maximum resource-sampling gap was 4.21 seconds, and all workers were cleaned up. The full run took 263.33 seconds, including the upstream service log collection and runner cleanup.
 
@@ -306,6 +306,14 @@ The initial all-Java reference passed the upstream assertions, but the runner ma
 | --- | --- |
 | Initial all-Java reference with missing stdout evidence | `results/20261230T093658Z-ee7c79/` |
 | All-Java reference with full evidence | `results/20261230T094218Z-02b5db/` |
+| Java producer and aiokafka consumers | `results/20261230T094946Z-64f192/` |
+| aiokafka producer with Java and aiokafka consumers | `results/20261230T095411Z-cf015e/` |
 | Refreshed inventory | `results/20261230T094435Z-inventory-60b9da/` |
 
-The inventory matches the new profile to one exact collected case and records four configured combinations with the Java copier. The copier's four aiokafka substitutions remain `adapter_needed`. This brings the configured total to 118 entries across 30 profiles, with the full inventory still containing 1,028 cases and 3,564 matrix combinations. All 17 local regression tests passed, including the transaction participation and successful EndTxn response checks. The console argument parser was also verified in a network-isolated container without starting a client. New transaction scenarios involving aiokafka are pending as requested.
+The inventory matches the new profile to one exact collected case and records four configured combinations with the Java copier. The copier's four aiokafka substitutions remain `adapter_needed`. This brings the configured total to 118 entries across 30 profiles, with the full inventory still containing 1,028 cases and 3,564 matrix combinations. All 17 local regression tests passed when the profile was added, including the transaction participation and successful EndTxn response checks. The console argument parser was also verified in a network-isolated container without starting a client.
+
+The three aiokafka combinations were run sequentially against the same Kafka 4.1.1 and aiokafka revisions as the reference. All passed the original upstream assertions and runner evidence checks. Each of the two aiokafka seed producers acknowledged 33,333 records with zero send errors. Each aiokafka verifying consumer reported `read_committed` and read 33,333 records; both retained output streams in each run matched the ordered input without duplicates. The Java copier recorded 45 successful commits in each run and respectively 36, 18 and 22 successful aborts for Java/aiokafka, aiokafka/Java and aiokafka/aiokafka. All three brokers restarted, no cleanup errors were reported, and peak sampled per-case memory was 2,050.5 MiB with a maximum sampling gap of 4.25 seconds. The runs took 255.40, 255.41 and 251.32 seconds respectively, including collection and cleanup.
+
+These results provide evidence for aiokafka's read-committed consumption of transactions produced by Java, including aborted transactions, and for aiokafka seed production. They do not test aiokafka's transactional producer or atomic offset commits: the copier is still Java, and seed records are not transactional. The copier finished after the first broker restart but before the second in all three runs, so successful completion does not establish that it continued copying through all three restarts. These are individual runs of one single-partition parameterization, not proof for other workloads, timing or failure modes.
+
+With these four passing combinations included, all 118 currently configured entries have been executed and 114 have passed at least once under their normal settings. The four unresolved entries remain the milestone 4 rolling-broker and two-conflict stable-fencing cases described above.
