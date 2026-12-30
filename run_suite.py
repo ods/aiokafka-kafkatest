@@ -98,15 +98,22 @@ for name, target, mode in (
     ("copier-bounce", "clients", "clean_bounce"),
     ("copier-hard-bounce", "clients", "hard_bounce"),
 ):
-    TESTS[f"transactions-ordered-{name}"] = (
-        "core/transactions_test.py::TransactionsTest.test_transactions", 9,
-        {**GROUP_PARAMETERS, "failure_mode": mode, "bounce_target": target,
-         "check_order": True, "use_group_metadata": False, "use_transactions_v2": False},
-    )
+    for ordered in (True, False):
+        workload = "ordered" if ordered else "multipartition"
+        TESTS[f"transactions-{workload}-{name}"] = (
+            "core/transactions_test.py::TransactionsTest.test_transactions", 9,
+            {**GROUP_PARAMETERS, "failure_mode": mode, "bounce_target": target,
+             "check_order": ordered, "use_group_metadata": False, "use_transactions_v2": False},
+        )
 
 
 def is_transaction(test_name):
     return TESTS[test_name][0] == TESTS["transactions-ordered-broker-bounce"][0]
+
+
+def transaction_workload(test_name):
+    """Return the number of input partitions and seeded records."""
+    return (1, 33333) if TESTS[test_name][2]["check_order"] else (2, 100000)
 
 
 def is_console(test_name):
@@ -380,7 +387,7 @@ def verified_participation(test_name, evidence):
             return (sorted(group for counts in workers for group in counts["groups"] if group is not None)
                     == ["concurrent_consumer", "verifying_consumer"]
                     and all(counts["isolation_levels"] == ["read_committed"]
-                            and counts["records_consumed"] == 33333 for counts in workers))
+                            and counts["records_consumed"] == transaction_workload(test_name)[1] for counts in workers))
         commits = consumer["auto_commits"] if TESTS[test_name][2].get("enable_autocommit") or is_console(test_name) else consumer["successful_commits"]
         if test_name != "smoke" and not (consumer["records_consumed"] and commits):
             return False
@@ -400,9 +407,14 @@ def read_fault_evidence(directory):
     producer_start = re.compile(r"Running VerifiableProducer-\S+ node \d+ on (\S+)")
     copier_start = re.compile(r"Running TransactionalMessageCopier-\S+ node \d+ on (\S+)")
     kafka_start = re.compile(r"Attempting to start KafkaService \w+ on \S+@(\S+) with command:")
+    copier_command = re.compile(r"\S+@(\S+): Running ssh command: .*? --transactional-id (copier-\d+) "
+                               r".*? --input-partition (\d+)\b")
+    copier_finish = re.compile(r"\b(copier-\d+) : Finished message copy")
     kill = re.compile(r"\S+@(\S+): Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
     events = []
     roles = {}
+    copier_starts = {}
+    copier_workers = {}
     teardown = False
     for line in logs[0].read_text(errors="replace").splitlines():
         if " - runner_client - " in line and "Tearing down..." in line:
@@ -412,13 +424,25 @@ def read_fault_evidence(directory):
             if match := pattern.search(line):
                 worker = match[1]
                 roles[worker] = role
-                events.append({"event": "start", "role": role, "worker": worker, "teardown": teardown, "log": line})
+                event = {"event": "start", "role": role, "worker": worker, "teardown": teardown, "log": line}
+                events.append(event)
+                if role == "transactional_copier":
+                    copier_starts[worker] = event
+        if match := copier_command.search(line):
+            worker, transactional_id, partition = match.groups()
+            if worker in copier_starts:
+                copier_starts[worker].update(transactional_id=transactional_id, input_partition=int(partition),
+                                             command_log=line)
+                copier_workers[transactional_id] = worker
         for message, event in (("Executing parition reassignment...", "reassign_execute"),
                                ("Verifying partition reassignment...", "reassign_verify")):
             if message in line:
                 events.append({"event": event, "role": "kafka", "teardown": teardown, "log": line})
-        if " : Finished message copy" in line:
-            events.append({"event": "copy_finished", "role": "transactional_copier", "teardown": teardown, "log": line})
+        if match := copier_finish.search(line):
+            transactional_id = match[1]
+            events.append({"event": "copy_finished", "role": "transactional_copier",
+                           "worker": copier_workers.get(transactional_id), "transactional_id": transactional_id,
+                           "teardown": teardown, "log": line})
         if match := re.search(r"Number of (acked|consumed) records: (\d+)$", line):
             events.append({"event": "delivery_count", "role": "producer" if match[1] == "acked" else "consumer",
                            "count": int(match[2]), "teardown": teardown, "log": line})
@@ -473,30 +497,52 @@ def verified_transaction_faults(test_name, active):
     copier_starts = [event for event in copier_events if event["event"] == "start"]
     broker_starts = [event for event in active if event["role"] == "kafka" and event["event"] == "start"]
     broker_signals = [event for event in active if event["role"] == "kafka" and event["event"] == "signal"]
-    if (len({event["worker"] for event in copier_starts}) != 1
-            or sum(event["event"] == "copy_finished" for event in copier_events) != 1
+    num_partitions, _ = transaction_workload(test_name)
+    workers = {event["worker"] for event in copier_starts}
+    if (len(workers) != num_partitions or any(event.get("worker") not in workers for event in copier_events)
             or len({event["worker"] for event in active
                     if event["role"] == "consumer" and event["event"] == "start"}) != 2):
         return False
+    partitions = set()
+    restarts = 0
+    copy_intervals = []
+    for worker in workers:
+        stream = [event for event in copier_events if event["worker"] == worker]
+        starts = [event for event in stream if event["event"] == "start"]
+        partition = starts[0].get("input_partition")
+        if partition not in range(num_partitions) or partition in partitions:
+            return False
+        partitions.add(partition)
+        transactional_id = f"copier-{partition}"
+        if any(event.get("transactional_id") != transactional_id or event.get("input_partition") != partition
+               for event in starts):
+            return False
+        if stream[-1].get("transactional_id") != transactional_id:
+            return False
+        worker_restarts = len(starts) - 1
+        if ([event["event"] for event in stream]
+                != ["start", *(["signal", "start"] * worker_restarts), "copy_finished"]
+                or not all(event["signal"] == expected_signal for event in stream if event["event"] == "signal")):
+            return False
+        restarts += worker_restarts
+        if worker_restarts > 3:
+            return False
+        copy_intervals.append((active.index(stream[0]), active.index(stream[-1])))
     if params["bounce_target"] == "clients":
-        restarts = len(copier_starts) - 1
-        # Upstream attempts three restarts, skipping any after completion.
-        return (len(broker_starts) == 4 and not broker_signals and 1 <= restarts <= 3
-                and [event["event"] for event in copier_events]
-                == ["start", *(["signal", "start"] * restarts), "copy_finished"]
-                and all(event["signal"] == expected_signal and event["worker"] == copier_starts[0]["worker"]
-                        for event in copier_events if event["event"] == "signal"))
+        # Upstream attempts three restarts per copier, skipping finished copiers.
+        return len(broker_starts) == 4 and not broker_signals and restarts >= 1
     if (len(broker_starts) != 7 or len(broker_signals) != 3
             or len({event["worker"] for event in broker_signals}) != 3
             or not all(event["signal"] == expected_signal for event in broker_signals)
-            or [event["event"] for event in copier_events] != ["start", "copy_finished"]):
+            or restarts):
         return False
     for event in broker_signals:
         if [entry["event"] for entry in active if entry.get("worker") == event["worker"]
                 and entry["role"] == "kafka"] != ["start", "signal", "start"]:
             return False
-    # A broker failure after copy completion cannot validate copier recovery.
-    return active.index(copier_events[0]) < active.index(broker_signals[0]) < active.index(copier_events[-1])
+    # At least one copier must be active at the first broker failure.
+    first_failure = active.index(broker_signals[0])
+    return any(start < first_failure < finish for start, finish in copy_intervals)
 
 
 def verified_console_delivery(test_name, evidence, events):
@@ -547,10 +593,11 @@ def read_transaction_outcomes(directory):
     return outcomes
 
 
-def verified_transaction_delivery(evidence, counts):
-    if len(counts) != 2 or any(count != 33333 for count in counts.values()):
+def verified_transaction_delivery(test_name, evidence, counts):
+    _, total = transaction_workload(test_name)
+    if len(counts) != 2 or any(count != total for count in counts.values()):
         return False
-    if "producer" in evidence and evidence["producer"]["records_acked"] != 33333:
+    if "producer" in evidence and evidence["producer"]["records_acked"] != total:
         return False
     if "consumer" in evidence:
         return counts == {worker.removesuffix(".consumer.events.jsonl"): data["records_consumed"]
@@ -558,57 +605,79 @@ def verified_transaction_delivery(evidence, counts):
     return True
 
 
-def verified_transactional_copier(evidence, events):
-    """Reconcile transaction and offset evidence across actual copier lifetimes."""
-    if len(evidence["workers"]) != 1 or not all(evidence["transaction_outcomes"].values()):
+def verified_transactional_copier(test_name, evidence, events):
+    """Reconcile each partition's transaction evidence across copier lifetimes."""
+    num_partitions, total = transaction_workload(test_name)
+    if len(evidence["workers"]) != num_partitions or not all(evidence["transaction_outcomes"].values()):
         return False
-    worker, data = next(iter(evidence["workers"].items()))
-    worker = worker.removesuffix(".transactional_copier.events.jsonl")
+    partitions = {}
+    for filename, data in evidence["workers"].items():
+        worker = filename.removesuffix(".transactional_copier.events.jsonl")
+        result = verify_copier_worker(worker, data, events, num_partitions, total)
+        if result is None:
+            return False
+        partition, target = result
+        if partition in partitions:
+            return False
+        partitions[partition] = target
+    return sum(partitions.values()) == total and evidence["started"] == sum(
+        data["started"] for data in evidence["workers"].values())
+
+
+def verify_copier_worker(worker, data, events, num_partitions, total):
     faults = [event for event in events if event["role"] == "transactional_copier"
               and not event["teardown"] and event.get("worker") == worker]
     signals = [event for event in faults if event["event"] == "signal"]
     if sum(event["event"] == "start" for event in faults) != len(signals) + 1:
-        return False
+        return None
     lifetimes = []
     for event in data["events"]:
         if event["name"] == "startup_complete":
             lifetimes.append([])
         if not lifetimes:
-            return False
+            return None
         lifetimes[-1].append(event)
-    if len(lifetimes) != evidence["started"] or len(lifetimes) != len(signals) + 1:
-        return False
+    if len(lifetimes) != data["started"] or len(lifetimes) != len(signals) + 1:
+        return None
+    partition = lifetimes[0][0].get("input_partition")
+    target = lifetimes[0][0].get("end_offset")
+    if partition not in range(num_partitions) or not isinstance(target, int) or not 0 < target <= total:
+        return None
+    if any(event.get("transactional_id") != f"copier-{partition}" or event.get("input_partition") != partition
+           for event in faults if event["event"] == "start"):
+        return None
     offset, possible_offset = 0, None
     for i, lifetime in enumerate(lifetimes):
         startup = lifetime[0]
         if any(startup.get(key) != value for key, value in {
-            "transactional_id": "copier-0", "group_id": "transactions-test-consumer-group",
-            "input_topic": "input-topic", "output_topic": "output-topic", "input_partition": 0,
-            "isolation_level": "read_committed", "auto_commit": False, "end_offset": 33333,
+            "client": "aiokafka", "role": "transactional_copier",
+            "transactional_id": f"copier-{partition}", "group_id": "transactions-test-consumer-group",
+            "input_topic": "input-topic", "output_topic": "output-topic", "input_partition": partition,
+            "isolation_level": "read_committed", "auto_commit": False, "end_offset": target,
         }.items()):
-            return False
+            return None
         start = startup.get("start_offset")
         # A SIGKILL can land after EndTxn succeeds and before its event is
         # written. Only an initiated commit may account for that gap.
         if start != offset and (possible_offset is None or start != possible_offset):
-            return False
+            return None
         signal = signals[i] if i < len(signals) else None
         if signal is not None and startup.get("pid") != signal["pid"]:
-            return False
-        result = verify_copier_lifetime(lifetime[1:], start, signal)
+            return None
+        result = verify_copier_lifetime(lifetime[1:], start, signal, target)
         if result is None:
-            return False
+            return None
         offset, possible_offset = result
-    return offset == 33333 and possible_offset is None
+    return (partition, target) if offset == target and possible_offset is None else None
 
 
-def verify_copier_lifetime(events, start, signal):
+def verify_copier_lifetime(events, start, signal, target):
     offset, staged = start, None
     committing = False
     for i, event in enumerate(events):
         name = event["name"]
         if name == "committed_offset_verified":
-            if staged is not None or offset != 33333 or event.get("offset") != offset:
+            if staged is not None or offset != target or event.get("offset") != offset:
                 return None
             # The broker readback must immediately precede final shutdown,
             # unless the process is killed before emitting that event.
@@ -619,18 +688,18 @@ def verify_copier_lifetime(events, start, signal):
             continue
         if name == "shutdown_complete":
             if (i != len(events) - 1 or staged is not None
-                    or event.get("remaining") != 33333 - offset or event.get("consumed") != offset - start):
+                    or event.get("remaining") != target - offset or event.get("consumed") != offset - start):
                 return None
             if signal is None:
-                if offset != 33333 or i == 0 or events[i - 1]["name"] != "committed_offset_verified":
+                if offset != target or i == 0 or events[i - 1]["name"] != "committed_offset_verified":
                     return None
-            elif signal["signal"] != 15 or offset == 33333:
+            elif signal["signal"] != 15 or offset == target:
                 return None
             return offset, None
         if name == "transaction_aborted" and event.get("rewound_offset") != offset:
             return None
         count, next_offset = event.get("count", 0), event.get("offset")
-        if not 0 < count <= 750 or next_offset != offset + count or next_offset > 33333:
+        if not 0 < count <= 750 or next_offset != offset + count or next_offset > target:
             return None
         if name == "transaction_offsets_staged":
             if staged is not None:
@@ -814,10 +883,10 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                 status = "inconclusive"
             elif not (verified_participation(test_name, evidence) and verified_faults(test_name, fault_evidence)
                       and verified_console_delivery(test_name, evidence, fault_evidence)
-                      and (not is_transaction(test_name) or (verified_transaction_delivery(evidence, transaction_delivery)
+                      and (not is_transaction(test_name) or (verified_transaction_delivery(test_name, evidence, transaction_delivery)
                                                            and all(transaction_outcomes.values())
                                                            and (transactional_copier == "java" or verified_transactional_copier(
-                                                               evidence["transactional_copier"], fault_evidence))))):
+                                                               test_name, evidence["transactional_copier"], fault_evidence))))):
                 status = "inconclusive"
         elif status == "ducktape_failed" and upstream is None:
             status = "infrastructure_error"

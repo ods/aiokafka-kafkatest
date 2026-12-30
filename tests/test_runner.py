@@ -90,9 +90,9 @@ class RecoveryEvidenceTest(unittest.TestCase):
             evidence = {"consumer": read_adapter_evidence(directory, "consumer")}
             counts = {"worker-1": 33333, "worker-2": 33333}
             self.assertTrue(verified_participation("transactions-ordered-broker-bounce", evidence))
-            self.assertTrue(verified_transaction_delivery(evidence, counts))
+            self.assertTrue(verified_transaction_delivery("transactions-ordered-broker-bounce", evidence, counts))
             counts["worker-2"] -= 1
-            self.assertFalse(verified_transaction_delivery(evidence, counts))
+            self.assertFalse(verified_transaction_delivery("transactions-ordered-broker-bounce", evidence, counts))
             evidence["consumer"]["workers"]["worker-2.consumer.events.jsonl"]["isolation_levels"] = ["read_uncommitted"]
             self.assertFalse(verified_participation("transactions-ordered-broker-bounce", evidence))
 
@@ -127,15 +127,16 @@ class RecoveryEvidenceTest(unittest.TestCase):
             (directory / "worker.transactional_copier.events.jsonl").write_text(
                 "\n".join(json.dumps(event) for event in events))
             evidence = read_adapter_evidence(directory, "transactional_copier")
-            faults = [{"role": "transactional_copier", "event": "start", "worker": "worker", "teardown": False}]
-            self.assertTrue(verified_transactional_copier(evidence, faults))
+            faults = [{"role": "transactional_copier", "event": "start", "worker": "worker", "teardown": False,
+                       "transactional_id": "copier-0", "input_partition": 0}]
+            self.assertTrue(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             self.assertEqual({"committed": 45, "aborted": 1}, evidence["transaction_outcomes"])
             stream = evidence["workers"]["worker.transactional_copier.events.jsonl"]["events"]
             stream[-2]["offset"] = 33332
-            self.assertFalse(verified_transactional_copier(evidence, faults))
+            self.assertFalse(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             stream[-2]["offset"] = 33333
             stream.pop(3)  # first committed batch's offset staging
-            self.assertFalse(verified_transactional_copier(evidence, faults))
+            self.assertFalse(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
 
     def test_copier_restart_reconciles_only_an_initiated_commit_after_sigkill(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -163,21 +164,21 @@ class RecoveryEvidenceTest(unittest.TestCase):
                 "\n".join(json.dumps(event) for event in events))
             evidence = read_adapter_evidence(directory, "transactional_copier")
             fault = {"role": "transactional_copier", "worker": "worker", "teardown": False}
-            faults = [{**fault, "event": "start"}, {**fault, "event": "signal", "signal": 9, "pid": 42},
-                      {**fault, "event": "start"}]
-            self.assertTrue(verified_transactional_copier(evidence, faults))
+            faults = [{**fault, "event": "start", "transactional_id": "copier-0", "input_partition": 0}, {**fault, "event": "signal", "signal": 9, "pid": 42},
+                      {**fault, "event": "start", "transactional_id": "copier-0", "input_partition": 0}]
+            self.assertTrue(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             stream = evidence["workers"]["worker.transactional_copier.events.jsonl"]["events"]
             stream[8]["start_offset"] = 2250
-            self.assertFalse(verified_transactional_copier(evidence, faults))
+            self.assertFalse(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             stream[8]["start_offset"] = 1500
             intent = stream.pop(7)
-            self.assertFalse(verified_transactional_copier(evidence, faults))
+            self.assertFalse(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             stream.insert(7, intent)
             faults[1]["signal"] = 15
-            self.assertFalse(verified_transactional_copier(evidence, faults))
+            self.assertFalse(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             faults[1]["signal"] = 9
             faults[1]["pid"] = 99
-            self.assertFalse(verified_transactional_copier(evidence, faults))
+            self.assertFalse(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             faults[1]["pid"] = 42
             # A broker offset at the original position means the staged
             # transaction did not commit and must be copied again.
@@ -186,27 +187,27 @@ class RecoveryEvidenceTest(unittest.TestCase):
                            {"name": "transaction_commit_started", "offset": 1500, "count": 750},
                            {"name": "transaction_committed", "offset": 1500, "count": 750}]
             stream[-1]["consumed"] = 33333 - 750
-            self.assertTrue(verified_transactional_copier(evidence, faults))
+            self.assertTrue(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             # A clean restart requires an orderly shutdown with a confirmed
             # abort (or commit) and the position must agree on restart.
             stream[7:8] = [{"name": "transaction_aborted", "offset": 1500, "count": 750,
                             "reason": "shutdown", "rewound_offset": 750},
                            {"name": "shutdown_complete", "consumed": 750, "remaining": 33333 - 750}]
             faults[1]["signal"] = 15
-            self.assertTrue(verified_transactional_copier(evidence, faults))
+            self.assertTrue(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
             stream[9]["start_offset"] = 1500
-            self.assertFalse(verified_transactional_copier(evidence, faults))
+            self.assertFalse(verified_transactional_copier("transactions-ordered-broker-bounce", evidence, faults))
 
     def test_copier_bounce_requires_an_actual_restart_before_completion(self):
         def event(role, name, worker=None, **fields):
             return {"role": role, "event": name, "worker": worker, "teardown": False, **fields}
 
         faults = [event("kafka", "start", f"kafka-{i}") for i in range(4)]
-        faults += [event("transactional_copier", "start", "copier"),
+        faults += [event("transactional_copier", "start", "copier", transactional_id="copier-0", input_partition=0),
                    event("consumer", "start", "concurrent"),
                    event("transactional_copier", "signal", "copier", signal=9),
-                   event("transactional_copier", "start", "copier"),
-                   event("transactional_copier", "copy_finished"),
+                   event("transactional_copier", "start", "copier", transactional_id="copier-0", input_partition=0),
+                   event("transactional_copier", "copy_finished", "copier", transactional_id="copier-0"),
                    event("consumer", "start", "verifying")]
         self.assertTrue(verified_faults("transactions-ordered-copier-hard-bounce", faults))
         self.assertFalse(verified_faults("transactions-ordered-copier-bounce", faults))
@@ -215,17 +216,82 @@ class RecoveryEvidenceTest(unittest.TestCase):
         del faults[6:8]
         self.assertFalse(verified_faults("transactions-ordered-copier-bounce", faults))
 
+    def test_multipartition_transactions_reconcile_independent_copiers(self):
+        profile = "transactions-multipartition-copier-hard-bounce"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            log = directory / "ducktape" / "run" / "test_log.debug"
+            log.parent.mkdir(parents=True)
+
+            def start(partition):
+                return [f"Running TransactionalMessageCopier-{partition}-123 node 1 on copier-{partition}",
+                        f"ducker@copier-{partition}: Running ssh command: java --transactional-id copier-{partition} "
+                        f"--consumer-group transactions-test-consumer-group --input-partition {partition}"]
+
+            lines = [f"Attempting to start KafkaService concurrently on ducker@broker-{i} with command: kafka-server-start.sh"
+                     for i in range(4)]
+            lines += start(0) + start(1) + ["Running ConsoleConsumer-0-123 node 1 on concurrent",
+                                          "ducker@copier-1: Running ssh command: kill -9 42"] + start(1)
+            lines += ["copier-1 : Finished message copy", "copier-0 : Finished message copy",
+                      "Running ConsoleConsumer-0-456 node 1 on verifying"]
+            log.write_text("\n".join(lines))
+            faults = read_fault_evidence(directory)
+            self.assertTrue(verified_faults(profile, faults))
+            # Uneven partition sizes are valid, and only copier 1 was restarted.
+            for partition, target in enumerate((46001, 53999)):
+                startup = {"name": "startup_complete", "client": "aiokafka", "role": "transactional_copier",
+                           "transactional_id": f"copier-{partition}", "group_id": "transactions-test-consumer-group",
+                           "input_topic": "input-topic", "output_topic": "output-topic", "input_partition": partition,
+                           "isolation_level": "read_committed", "auto_commit": False, "start_offset": 0,
+                           "end_offset": target, "pid": 42}
+                events = [startup, {"name": "transaction_offsets_staged", "offset": 750, "count": 750},
+                          {"name": "transaction_aborted", "offset": 750, "count": 750,
+                           "reason": "random", "rewound_offset": 0}]
+                if partition == 1:
+                    events.extend([{"name": "transaction_offsets_staged", "offset": 750, "count": 750},
+                                   {"name": "transaction_commit_started", "offset": 750, "count": 750},
+                                   {**startup, "pid": 43, "start_offset": 750}])
+                start_offset = 750 if partition == 1 else 0
+                for offset in range(start_offset, target, 750):
+                    end = min(offset + 750, target)
+                    events.extend({"name": name, "offset": end, "count": end - offset}
+                                  for name in ("transaction_offsets_staged", "transaction_commit_started", "transaction_committed"))
+                events.extend([{"name": "committed_offset_verified", "offset": target},
+                               {"name": "shutdown_complete", "consumed": target - start_offset, "remaining": 0}])
+                (directory / f"copier-{partition}.transactional_copier.events.jsonl").write_text(
+                    "\n".join(json.dumps(event) for event in events))
+            evidence = read_adapter_evidence(directory, "transactional_copier")
+            self.assertTrue(verified_transactional_copier(profile, evidence, faults))
+            self.assertTrue(verified_transaction_delivery(profile, {}, {"concurrent": 100000, "verifying": 100000}))
+            self.assertFalse(verified_transaction_delivery(profile, {}, {"concurrent": 33333, "verifying": 33333}))
+            stream = evidence["workers"]["copier-1.transactional_copier.events.jsonl"]["events"]
+            stream[5]["end_offset"] += 1
+            self.assertFalse(verified_transactional_copier(profile, evidence, faults))
+            stream[5]["end_offset"] -= 1
+            stream[-2]["offset"] -= 1
+            self.assertFalse(verified_transactional_copier(profile, evidence, faults))
+            stream[-2]["offset"] += 1
+            completion = next(event for event in faults if event["event"] == "copy_finished")
+            completion["worker"] = "copier-0"
+            self.assertFalse(verified_faults(profile, faults))
+            completion["worker"] = "copier-1"
+            start_event = next(event for event in faults if event.get("transactional_id") == "copier-1"
+                               and event["event"] == "start")
+            start_event["input_partition"] = 0
+            self.assertFalse(verified_faults(profile, faults))
+            self.assertFalse(verified_transactional_copier(profile, evidence, faults))
+
     def test_hard_broker_bounces_require_restart_and_overlap_with_copy(self):
         def event(role, name, worker=None, **fields):
             return {"role": role, "event": name, "worker": worker, "teardown": False, **fields}
 
         faults = [event("kafka", "start", f"kafka-{i}") for i in range(4)]
-        faults += [event("transactional_copier", "start", "copier"),
+        faults += [event("transactional_copier", "start", "copier", transactional_id="copier-0", input_partition=0),
                    event("consumer", "start", "concurrent")]
         for i in range(1, 4):
             faults.extend([event("kafka", "signal", f"kafka-{i}", signal=9),
                            event("kafka", "start", f"kafka-{i}")])
-        faults += [event("transactional_copier", "copy_finished"), event("consumer", "start", "verifying")]
+        faults += [event("transactional_copier", "copy_finished", "copier", transactional_id="copier-0"), event("consumer", "start", "verifying")]
         profile = "transactions-ordered-broker-hard-bounce"
         self.assertTrue(verified_faults(profile, faults))
         finished = faults.pop(-2)
