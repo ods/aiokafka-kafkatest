@@ -5,6 +5,7 @@ import asyncio
 import datetime
 import json
 import logging
+import os
 from pathlib import Path
 import random
 import signal
@@ -119,7 +120,12 @@ async def copy_messages(args):
         await producer.start()
         consumer.assign([partition])
         await consumer.start()
-        committed_offset = await consumer.position(partition)
+        # Resolve the position from Kafka after initializing the producer.
+        # This also handles a crash after a commit but before reporting progress.
+        committed_offset = await consumer.committed(partition)
+        if committed_offset is None:
+            committed_offset = (await consumer.beginning_offsets([partition]))[partition]
+        consumer.seek(partition, committed_offset)
         target = (await consumer.end_offsets([partition]))[partition]
         if args.max_messages >= 0:
             target = min(target, committed_offset + args.max_messages)
@@ -127,7 +133,8 @@ async def copy_messages(args):
         emit("startup_complete", upstream=False, client="aiokafka", role="transactional_copier",
              version=aiokafka.__version__, transactional_id=args.transactional_id, group_id=args.consumer_group,
              input_topic=args.input_topic, input_partition=args.input_partition, output_topic=args.output_topic,
-             isolation_level="read_committed", auto_commit=False, start_offset=committed_offset, end_offset=target)
+             isolation_level="read_committed", auto_commit=False, start_offset=committed_offset,
+             end_offset=target, pid=os.getpid())
         while remaining and not stop.is_set():
             progress(args, "ProcessLoop", consumed, remaining)
             batches = await consumer.getmany(partition, timeout_ms=200,
@@ -143,7 +150,7 @@ async def copy_messages(args):
             consumed += new_offset - committed_offset
             committed_offset = new_offset
             remaining = target - committed_offset
-        if consumed and remaining == 0:
+        if remaining == 0:
             offset = await verified_group_offset(consumer, partition, committed_offset)
             emit("committed_offset_verified", upstream=False, offset=offset)
     finally:

@@ -92,15 +92,21 @@ for bounce in (False, True):
             {**GROUP_PARAMETERS, "bounce_brokers": bounce, "reassign_from_offset_zero": from_zero},
         )
 
-TESTS["transactions-ordered-broker-bounce"] = (
-    "core/transactions_test.py::TransactionsTest.test_transactions", 9,
-    {**GROUP_PARAMETERS, "failure_mode": "clean_bounce", "bounce_target": "brokers",
-     "check_order": True, "use_group_metadata": False, "use_transactions_v2": False},
-)
+for name, target, mode in (
+    ("broker-bounce", "brokers", "clean_bounce"),
+    ("broker-hard-bounce", "brokers", "hard_bounce"),
+    ("copier-bounce", "clients", "clean_bounce"),
+    ("copier-hard-bounce", "clients", "hard_bounce"),
+):
+    TESTS[f"transactions-ordered-{name}"] = (
+        "core/transactions_test.py::TransactionsTest.test_transactions", 9,
+        {**GROUP_PARAMETERS, "failure_mode": mode, "bounce_target": target,
+         "check_order": True, "use_group_metadata": False, "use_transactions_v2": False},
+    )
 
 
 def is_transaction(test_name):
-    return test_name == "transactions-ordered-broker-bounce"
+    return TESTS[test_name][0] == TESTS["transactions-ordered-broker-bounce"][0]
 
 
 def is_console(test_name):
@@ -314,13 +320,7 @@ def read_adapter_evidence(directory, role):
         )
     elif role == "transactional_copier":
         for worker, stream in worker_events.items():
-            evidence["workers"][worker].update(
-                startups=[event for event in stream if event.get("name") == "startup_complete"],
-                transactions=[event for event in stream if event.get("name") in (
-                    "transaction_offsets_staged", "transaction_committed", "transaction_aborted")],
-                verified_offsets=[event["offset"] for event in stream if event.get("name") == "committed_offset_verified"],
-                shutdowns=[event for event in stream if event.get("name") == "shutdown_complete"],
-            )
+            evidence["workers"][worker]["events"] = stream
         evidence.update(
             transaction_outcomes={"committed": sum(event.get("name") == "transaction_committed" for event in events),
                                   "aborted": sum(event.get("name") == "transaction_aborted" and event.get("reason") == "random" for event in events)},
@@ -439,10 +439,7 @@ def verified_faults(test_name, events):
     signals = [event for event in active if event["role"] == role and event["event"] == "signal"
                and event["signal"] == expected_signal]
     if is_transaction(test_name):
-        return (len(starts) == 7 and len(signals) == 3 and len({event["worker"] for event in signals}) == 3
-                and sum(event["role"] == "transactional_copier" and event["event"] == "start" for event in active) == 1
-                and sum(event["event"] == "copy_finished" for event in active) == 1
-                and len({event["worker"] for event in active if event["role"] == "consumer" and event["event"] == "start"}) == 2)
+        return verified_transaction_faults(test_name, active)
     if test_name.startswith("reassign-"):
         bounces = 2 if TESTS[test_name][2]["bounce_brokers"] else 0
         return (len(starts) == 5 + bounces and len(signals) == bounces
@@ -467,6 +464,32 @@ def verified_faults(test_name, events):
     if is_replication(test_name) and TESTS[test_name][2]["failure_mode"].endswith("bounce"):
         return len(starts) == 9 and len(signals) == 5
     return len(signals) == 1
+
+
+def verified_transaction_faults(test_name, active):
+    params = TESTS[test_name][2]
+    expected_signal = 9 if params["failure_mode"] == "hard_bounce" else 15
+    copier_events = [event for event in active if event["role"] == "transactional_copier"]
+    copier_starts = [event for event in copier_events if event["event"] == "start"]
+    broker_starts = [event for event in active if event["role"] == "kafka" and event["event"] == "start"]
+    broker_signals = [event for event in active if event["role"] == "kafka" and event["event"] == "signal"]
+    if (len({event["worker"] for event in copier_starts}) != 1
+            or sum(event["event"] == "copy_finished" for event in copier_events) != 1
+            or len({event["worker"] for event in active
+                    if event["role"] == "consumer" and event["event"] == "start"}) != 2):
+        return False
+    if params["bounce_target"] == "clients":
+        restarts = len(copier_starts) - 1
+        # Upstream attempts three restarts, skipping any after completion.
+        return (len(broker_starts) == 4 and not broker_signals and 1 <= restarts <= 3
+                and [event["event"] for event in copier_events]
+                == ["start", *(["signal", "start"] * restarts), "copy_finished"]
+                and all(event["signal"] == expected_signal and event["worker"] == copier_starts[0]["worker"]
+                        for event in copier_events if event["event"] == "signal"))
+    return (len(broker_starts) == 7 and len(broker_signals) == 3
+            and len({event["worker"] for event in broker_signals}) == 3
+            and all(event["signal"] == expected_signal for event in broker_signals)
+            and [event["event"] for event in copier_events] == ["start", "copy_finished"])
 
 
 def verified_console_delivery(test_name, evidence, events):
@@ -529,50 +552,96 @@ def verified_transaction_delivery(evidence, counts):
 
 
 def verified_transactional_copier(evidence, events):
-    """Require native transactional commits, aborts and a broker offset readback."""
-    if evidence["started"] != 1 or evidence["stopped"] != 1 or len(evidence["workers"]) != 1:
+    """Reconcile transaction and offset evidence across actual copier lifetimes."""
+    if len(evidence["workers"]) != 1 or not all(evidence["transaction_outcomes"].values()):
         return False
     worker, data = next(iter(evidence["workers"].items()))
-    if worker.removesuffix(".transactional_copier.events.jsonl") not in {
-        event["worker"] for event in events if event["role"] == "transactional_copier" and event["event"] == "start"
-    }:
+    worker = worker.removesuffix(".transactional_copier.events.jsonl")
+    faults = [event for event in events if event["role"] == "transactional_copier"
+              and not event["teardown"] and event.get("worker") == worker]
+    signals = [event for event in faults if event["event"] == "signal"]
+    if sum(event["event"] == "start" for event in faults) != len(signals) + 1:
         return False
-    if len(data["startups"]) != 1 or len(data["shutdowns"]) != 1:
+    lifetimes = []
+    for event in data["events"]:
+        if event["name"] == "startup_complete":
+            lifetimes.append([])
+        if not lifetimes:
+            return False
+        lifetimes[-1].append(event)
+    if len(lifetimes) != evidence["started"] or len(lifetimes) != len(signals) + 1:
         return False
-    startup = data["startups"][0]
-    if any(startup.get(key) != value for key, value in {
-        "transactional_id": "copier-0", "group_id": "transactions-test-consumer-group",
-        "input_topic": "input-topic", "output_topic": "output-topic", "input_partition": 0,
-        "isolation_level": "read_committed", "auto_commit": False, "start_offset": 0, "end_offset": 33333,
-    }.items()):
-        return False
-    offset, staged = 0, None
-    for event in data["transactions"]:
+    offset, possible_offset = 0, None
+    for i, lifetime in enumerate(lifetimes):
+        startup = lifetime[0]
+        if any(startup.get(key) != value for key, value in {
+            "transactional_id": "copier-0", "group_id": "transactions-test-consumer-group",
+            "input_topic": "input-topic", "output_topic": "output-topic", "input_partition": 0,
+            "isolation_level": "read_committed", "auto_commit": False, "end_offset": 33333,
+        }.items()):
+            return False
+        start = startup.get("start_offset")
+        # A SIGKILL can land after EndTxn succeeds and before its event is
+        # written. Only an already staged batch may account for that gap.
+        if start != offset and (possible_offset is None or start != possible_offset):
+            return False
+        signal = signals[i] if i < len(signals) else None
+        if signal is not None and startup.get("pid") != signal["pid"]:
+            return False
+        result = verify_copier_lifetime(lifetime[1:], start, signal)
+        if result is None:
+            return False
+        offset, possible_offset = result
+    return offset == 33333 and possible_offset is None
+
+
+def verify_copier_lifetime(events, start, signal):
+    offset, staged = start, None
+    for i, event in enumerate(events):
         name = event["name"]
-        if name == "transaction_aborted" and event.get("rewound_offset") != offset:
-            return False
-        if name == "transaction_aborted" and event.get("reason") == "error":
-            if staged is not None:
-                return False
+        if name == "committed_offset_verified":
+            if staged is not None or offset != 33333 or event.get("offset") != offset:
+                return None
+            # The broker readback must immediately precede final shutdown,
+            # unless the process is killed before emitting that event.
+            if signal is not None and signal["signal"] == 9 and i == len(events) - 1:
+                continue
+            if i != len(events) - 2 or events[-1]["name"] != "shutdown_complete":
+                return None
             continue
+        if name == "shutdown_complete":
+            if (i != len(events) - 1 or staged is not None
+                    or event.get("remaining") != 33333 - offset or event.get("consumed") != offset - start):
+                return None
+            if signal is None:
+                if offset != 33333 or i == 0 or events[i - 1]["name"] != "committed_offset_verified":
+                    return None
+            elif signal["signal"] != 15 or offset == 33333:
+                return None
+            return offset, None
+        if name == "transaction_aborted" and event.get("rewound_offset") != offset:
+            return None
         count, next_offset = event.get("count", 0), event.get("offset")
-        if not 0 < count <= 750 or next_offset != offset + count:
-            return False
+        if not 0 < count <= 750 or next_offset != offset + count or next_offset > 33333:
+            return None
         if name == "transaction_offsets_staged":
             if staged is not None:
-                return False
+                return None
             staged = next_offset
-        else:
+        elif name == "transaction_aborted" and event.get("reason") == "error":
+            if staged is not None:
+                return None
+        elif name in ("transaction_aborted", "transaction_committed"):
             if staged != next_offset:
-                return False
+                return None
             staged = None
             if name == "transaction_committed":
                 offset = next_offset
-    return (staged is None and offset == evidence["records_committed"] == 33333
-            and data["verified_offsets"] == [33333]
-            and data["shutdowns"][0].get("remaining") == 0
-            and data["shutdowns"][0].get("consumed") == 33333
-            and all(evidence["transaction_outcomes"].values()))
+        else:
+            return None
+    if signal is not None and signal["signal"] == 9:
+        return offset, staged
+    return None
 
 
 def peak_memory_mib(directory):

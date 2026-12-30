@@ -70,14 +70,16 @@ class InventoryTest(unittest.TestCase):
                             if entry["clients"]["transactional_copier"] == "aiokafka"))
 
     def test_transaction_profile_configures_all_three_roles(self):
-        data = inventory(upstream_case("transactions-ordered-broker-bounce"))
-        case = data["cases"][0]
-        self.assertEqual(8, sum(entry["readiness"] == "runner_configured" for entry in case["matrix"]))
+        aliases = ("transactions-ordered-broker-bounce", "transactions-ordered-broker-hard-bounce",
+                   "transactions-ordered-copier-bounce", "transactions-ordered-copier-hard-bounce")
+        data = inventory(*(upstream_case(alias) for alias in aliases))
+        for case in data["cases"]:
+            self.assertEqual(8, sum(entry["readiness"] == "runner_configured" for entry in case["matrix"]))
         args = argparse.Namespace(suite_area="tests", case=None, applicability=None, max_workers=None,
                                   parameters={}, clients={"transactional_copier": "aiokafka"},
                                   readiness="runner_configured", coverage=None)
         selection = select(data, args)
-        self.assertEqual(4, selection["count"])
+        self.assertEqual(16, selection["count"])
         for entry in selection["entries"]:
             self.assertEqual(["--transactional-copier", "aiokafka"], entry["runner_args"][-2:])
 
