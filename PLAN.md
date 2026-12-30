@@ -99,7 +99,7 @@ The runner supports the existing two producer implementations for seeding and th
 
 **Transaction step 2 – transactional copier.** Implement the `TransactionalMessageCopier` contract for assigned-partition copying with native aiokafka transactions, random aborts, and transactional offset commits using a group ID. Validate the original ordered case and extend it to copier crashes, hard broker bounces and multiple partitions. Group-metadata-based transactional offset commits and newer transaction protocol variants require separate capability assessment.
 
-**Status:** the aiokafka copier adapter and runner integration for the original ordered case are implemented. The inventory contains 122 configured combinations across 30 profiles, including four new combinations with the aiokafka copier. The original case must first be validated on real brokers with these clients. Copier crashes, hard broker bounces and multiple partitions remain follow-up parameterizations.
+**Status:** the aiokafka copier adapter and runner integration for the original ordered case are implemented. All four aiokafka-copier combinations passed against real brokers. The inventory contains 122 configured combinations across 30 profiles. Copier crashes, hard broker bounces and multiple partitions remain follow-up parameterizations.
 
 ## Coverage accounting
 

@@ -103,7 +103,7 @@ The optional diagnostic setting is recorded in the run inputs and per-case resul
 
 ### Transaction scenarios
 
-The `transactions-ordered-broker-bounce` profile uses the original `TransactionsTest.test_transactions` ordered, classic-group, transaction-v1 case. It checks both concurrent and subsequent `read_committed` consumption of a transactional copy of 33,333 seed messages while brokers restart. The seed producer, transactional copier and both verifying consumers can be selected independently. All four combinations with the Java copier passed. The four combinations with the aiokafka copier are configured and await their first real-broker validation. See [VALIDATION.md](VALIDATION.md) for evidence and coverage limits.
+The `transactions-ordered-broker-bounce` profile uses the original `TransactionsTest.test_transactions` ordered, classic-group, transaction-v1 case. It checks both concurrent and subsequent `read_committed` consumption of a transactional copy of 33,333 seed messages while brokers restart. The seed producer, transactional copier and both verifying consumers can be selected independently. All eight combinations passed. See [VALIDATION.md](VALIDATION.md) for evidence and coverage limits.
 
 Run the Java reference:
 
@@ -119,7 +119,7 @@ python3 run_suite.py --aiokafka-source ../aiokafka --test transactions-ordered-b
   --producer java --consumer java --transactional-copier aiokafka
 ```
 
-The aiokafka copier uses assigned-partition consumption, atomic offset commits through `send_offsets_to_transaction`, random transaction aborts and rewinding to the broker's committed position. The adapter handles the contiguous input seeded by this profile. Use `--producer both --consumer both --transactional-copier aiokafka` to select the four new combinations, or `--transactional-copier both` to include the four Java-copier combinations as well.
+The aiokafka copier uses assigned-partition consumption, atomic offset commits through `send_offsets_to_transaction`, random transaction aborts and rewinding to the broker's committed position. The adapter handles the contiguous input seeded by this profile. Use `--producer both --consumer both --transactional-copier aiokafka` to select all four aiokafka-copier combinations, or `--transactional-copier both` to include the four Java-copier combinations as well.
 
 ## Full-suite inventory
 
