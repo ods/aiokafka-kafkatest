@@ -486,10 +486,17 @@ def verified_transaction_faults(test_name, active):
                 == ["start", *(["signal", "start"] * restarts), "copy_finished"]
                 and all(event["signal"] == expected_signal and event["worker"] == copier_starts[0]["worker"]
                         for event in copier_events if event["event"] == "signal"))
-    return (len(broker_starts) == 7 and len(broker_signals) == 3
-            and len({event["worker"] for event in broker_signals}) == 3
-            and all(event["signal"] == expected_signal for event in broker_signals)
-            and [event["event"] for event in copier_events] == ["start", "copy_finished"])
+    if (len(broker_starts) != 7 or len(broker_signals) != 3
+            or len({event["worker"] for event in broker_signals}) != 3
+            or not all(event["signal"] == expected_signal for event in broker_signals)
+            or [event["event"] for event in copier_events] != ["start", "copy_finished"]):
+        return False
+    for event in broker_signals:
+        if [entry["event"] for entry in active if entry.get("worker") == event["worker"]
+                and entry["role"] == "kafka"] != ["start", "signal", "start"]:
+            return False
+    # A broker failure after copy completion cannot validate copier recovery.
+    return active.index(copier_events[0]) < active.index(broker_signals[0]) < active.index(copier_events[-1])
 
 
 def verified_console_delivery(test_name, evidence, events):
@@ -582,7 +589,7 @@ def verified_transactional_copier(evidence, events):
             return False
         start = startup.get("start_offset")
         # A SIGKILL can land after EndTxn succeeds and before its event is
-        # written. Only an already staged batch may account for that gap.
+        # written. Only an initiated commit may account for that gap.
         if start != offset and (possible_offset is None or start != possible_offset):
             return False
         signal = signals[i] if i < len(signals) else None
@@ -597,6 +604,7 @@ def verified_transactional_copier(evidence, events):
 
 def verify_copier_lifetime(events, start, signal):
     offset, staged = start, None
+    committing = False
     for i, event in enumerate(events):
         name = event["name"]
         if name == "committed_offset_verified":
@@ -628,19 +636,24 @@ def verify_copier_lifetime(events, start, signal):
             if staged is not None:
                 return None
             staged = next_offset
+        elif name == "transaction_commit_started":
+            if staged != next_offset or committing:
+                return None
+            committing = True
         elif name == "transaction_aborted" and event.get("reason") == "error":
             if staged is not None:
                 return None
         elif name in ("transaction_aborted", "transaction_committed"):
-            if staged != next_offset:
+            if staged != next_offset or committing != (name == "transaction_committed"):
                 return None
             staged = None
+            committing = False
             if name == "transaction_committed":
                 offset = next_offset
         else:
             return None
     if signal is not None and signal["signal"] == 9:
-        return offset, staged
+        return offset, staged if committing else None
     return None
 
 

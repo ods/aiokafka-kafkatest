@@ -129,7 +129,7 @@ The other ordered transaction profiles use the same upstream workload and client
 | `transactions-ordered-copier-hard-bounce` | Copier crashes (SIGKILL) and restarts |
 | `transactions-ordered-broker-hard-bounce` | Sequential hard kills and restarts of all three brokers |
 
-For copier bounces the original test attempts three restarts, skipping those after copying has finished. The runner requires at least one actual restart, checks the signal and associates the restarted aiokafka process with its transactional ID and broker group offset. A hard kill can interrupt an offset commit or its event recording. The runner accepts a recovered position only at the last confirmed commit or the end of the outstanding staged batch, and still requires the original upstream equality, ordering and duplicate checks and final broker offset verification.
+For copier bounces the original test attempts three restarts, skipping those after copying has finished. The runner requires at least one actual restart, checks the signal and associates the restarted aiokafka process with its transactional ID and broker group offset. A hard kill can interrupt an offset commit or its event recording. The runner accepts a recovered position only at the last confirmed commit or the end of a staged batch whose commit was initiated, and still requires the original upstream equality, ordering and duplicate checks and final broker offset verification. Broker bounces require evidence that at least one actual broker shutdown occurred during copying.
 
 ## Full-suite inventory
 

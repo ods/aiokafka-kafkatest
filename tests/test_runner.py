@@ -121,7 +121,7 @@ class RecoveryEvidenceTest(unittest.TestCase):
             for start in range(0, 33333, 750):
                 end = min(start + 750, 33333)
                 events.extend({"name": name, "offset": end, "count": end - start}
-                              for name in ("transaction_offsets_staged", "transaction_committed"))
+                              for name in ("transaction_offsets_staged", "transaction_commit_started", "transaction_committed"))
             events.extend([{"name": "committed_offset_verified", "offset": 33333},
                            {"name": "shutdown_complete", "consumed": 33333, "remaining": 0}])
             (directory / "worker.transactional_copier.events.jsonl").write_text(
@@ -137,7 +137,7 @@ class RecoveryEvidenceTest(unittest.TestCase):
             stream.pop(3)  # first committed batch's offset staging
             self.assertFalse(verified_transactional_copier(evidence, faults))
 
-    def test_copier_restart_reconciles_only_a_staged_offset_after_sigkill(self):
+    def test_copier_restart_reconciles_only_an_initiated_commit_after_sigkill(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             startup = {"name": "startup_complete", "client": "aiokafka", "role": "transactional_copier",
@@ -148,13 +148,15 @@ class RecoveryEvidenceTest(unittest.TestCase):
             events = [startup, {"name": "transaction_offsets_staged", "offset": 750, "count": 750},
                       {"name": "transaction_aborted", "offset": 750, "count": 750, "reason": "random", "rewound_offset": 0},
                       {"name": "transaction_offsets_staged", "offset": 750, "count": 750},
+                      {"name": "transaction_commit_started", "offset": 750, "count": 750},
                       {"name": "transaction_committed", "offset": 750, "count": 750},
                       {"name": "transaction_offsets_staged", "offset": 1500, "count": 750},
+                      {"name": "transaction_commit_started", "offset": 1500, "count": 750},
                       {**startup, "start_offset": 1500, "pid": 43}]
             for start in range(1500, 33333, 750):
                 end = min(start + 750, 33333)
                 events.extend({"name": name, "offset": end, "count": end - start}
-                              for name in ("transaction_offsets_staged", "transaction_committed"))
+                              for name in ("transaction_offsets_staged", "transaction_commit_started", "transaction_committed"))
             events.extend([{"name": "committed_offset_verified", "offset": 33333},
                            {"name": "shutdown_complete", "consumed": 33333 - 1500, "remaining": 0}])
             (directory / "worker.transactional_copier.events.jsonl").write_text(
@@ -165,9 +167,12 @@ class RecoveryEvidenceTest(unittest.TestCase):
                       {**fault, "event": "start"}]
             self.assertTrue(verified_transactional_copier(evidence, faults))
             stream = evidence["workers"]["worker.transactional_copier.events.jsonl"]["events"]
-            stream[6]["start_offset"] = 2250
+            stream[8]["start_offset"] = 2250
             self.assertFalse(verified_transactional_copier(evidence, faults))
-            stream[6]["start_offset"] = 1500
+            stream[8]["start_offset"] = 1500
+            intent = stream.pop(7)
+            self.assertFalse(verified_transactional_copier(evidence, faults))
+            stream.insert(7, intent)
             faults[1]["signal"] = 15
             self.assertFalse(verified_transactional_copier(evidence, faults))
             faults[1]["signal"] = 9
@@ -176,19 +181,20 @@ class RecoveryEvidenceTest(unittest.TestCase):
             faults[1]["pid"] = 42
             # A broker offset at the original position means the staged
             # transaction did not commit and must be copied again.
-            stream[6]["start_offset"] = 750
-            stream[7:7] = [{"name": "transaction_offsets_staged", "offset": 1500, "count": 750},
+            stream[8]["start_offset"] = 750
+            stream[9:9] = [{"name": "transaction_offsets_staged", "offset": 1500, "count": 750},
+                           {"name": "transaction_commit_started", "offset": 1500, "count": 750},
                            {"name": "transaction_committed", "offset": 1500, "count": 750}]
             stream[-1]["consumed"] = 33333 - 750
             self.assertTrue(verified_transactional_copier(evidence, faults))
             # A clean restart requires an orderly shutdown with a confirmed
             # abort (or commit) and the position must agree on restart.
-            stream[6:6] = [{"name": "transaction_aborted", "offset": 1500, "count": 750,
+            stream[7:8] = [{"name": "transaction_aborted", "offset": 1500, "count": 750,
                             "reason": "shutdown", "rewound_offset": 750},
                            {"name": "shutdown_complete", "consumed": 750, "remaining": 33333 - 750}]
             faults[1]["signal"] = 15
             self.assertTrue(verified_transactional_copier(evidence, faults))
-            stream[8]["start_offset"] = 1500
+            stream[9]["start_offset"] = 1500
             self.assertFalse(verified_transactional_copier(evidence, faults))
 
     def test_copier_bounce_requires_an_actual_restart_before_completion(self):
@@ -208,3 +214,24 @@ class RecoveryEvidenceTest(unittest.TestCase):
         self.assertTrue(verified_faults("transactions-ordered-copier-bounce", faults))
         del faults[6:8]
         self.assertFalse(verified_faults("transactions-ordered-copier-bounce", faults))
+
+    def test_hard_broker_bounces_require_restart_and_overlap_with_copy(self):
+        def event(role, name, worker=None, **fields):
+            return {"role": role, "event": name, "worker": worker, "teardown": False, **fields}
+
+        faults = [event("kafka", "start", f"kafka-{i}") for i in range(4)]
+        faults += [event("transactional_copier", "start", "copier"),
+                   event("consumer", "start", "concurrent")]
+        for i in range(1, 4):
+            faults.extend([event("kafka", "signal", f"kafka-{i}", signal=9),
+                           event("kafka", "start", f"kafka-{i}")])
+        faults += [event("transactional_copier", "copy_finished"), event("consumer", "start", "verifying")]
+        profile = "transactions-ordered-broker-hard-bounce"
+        self.assertTrue(verified_faults(profile, faults))
+        finished = faults.pop(-2)
+        faults.insert(6, finished)
+        self.assertFalse(verified_faults(profile, faults))
+        faults.pop(6)
+        faults.insert(-1, finished)
+        faults[7]["worker"] = "kafka-0"
+        self.assertFalse(verified_faults(profile, faults))

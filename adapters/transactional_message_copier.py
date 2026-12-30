@@ -93,6 +93,7 @@ async def copy_batch(args, producer, consumer, partition, records, stop, emit, c
         return await abort_and_rewind(producer, consumer, partition, committed_offset, next_offset,
                                       "shutdown" if stop.is_set() else "random", len(records), emit)
 
+    emit("transaction_commit_started", upstream=False, offset=next_offset, count=len(records))
     await producer.commit_transaction()
     emit("transaction_committed", upstream=False, offset=next_offset, count=len(records))
     return next_offset
