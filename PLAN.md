@@ -103,7 +103,7 @@ The runner supports the existing two producer implementations for seeding and th
 
 **Transaction step 3 – process and broker failures.** Add the other three ordered parameterizations of the same upstream test: clean copier bounces, hard copier bounces and hard broker bounces. Use the same transactional ID and assigned partition on each copier restart, resolve the input position from the broker after initializing the producer, and reconcile transaction evidence across process lifetimes. Confirm the original Java reference for each profile before validating aiokafka substitutions.
 
-**Status:** the three profiles and restart evidence checks are implemented, with 146 configured combinations across 33 profiles. All three Java reference cases passed, including three actual restarts in each, and all 21 local regression checks passed. The 21 new combinations involving aiokafka are pending. Multiple partitions remain the next transaction extension. See [VALIDATION.md](VALIDATION.md) for the reference results and timing limits.
+**Status:** the three profiles and restart evidence checks are implemented, with 146 configured combinations across 33 profiles. All 24 combinations passed, including the 21 involving aiokafka. Multiple partitions remain the next transaction extension. See [VALIDATION.md](VALIDATION.md) for the results and timing limits.
 
 ## Coverage accounting
 

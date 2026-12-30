@@ -371,3 +371,17 @@ Both copier-bounce references ran four process lifetimes, with all three planned
 All runs completed cleanup without errors. The largest observed memory sample gap was 4.19 seconds. The original reports, logs and resource samples are retained in `results/20261230T104024Z-573c0d/`. The final runner fault checks were also replayed against all three new references and the eight previously passing ordered transaction results, and all passed. The upstream test files and pinned aiokafka source were unchanged.
 
 At this pause point, 125 of the 146 configured combinations have been executed, with 121 having passed at least once under normal settings and four unresolved milestone 4 combinations. The 21 new combinations using aiokafka in any role are awaiting their integration runs. The local checks verify the adapter's evidence requirements, and the Java references establish the real-broker baselines for those runs.
+
+On 2026-12-30 all 21 remaining aiokafka combinations ran sequentially against the pinned Kafka 4.1.1 and aiokafka revisions. The invocation also repeated the three Java-only references. All 24 cases passed the upstream assertions and runner evidence checks.
+
+| Profile | Client combinations passed | Faults before copy completion | Successful commits per case | Random aborts per case |
+| --- | ---: | ---: | ---: | ---: |
+| Copier clean bounce | 8 of 8 | 3 SIGTERM restarts | 45 | 17–28 |
+| Copier hard bounce | 8 of 8 | 3 SIGKILL restarts | 45 | 15–28 |
+| Broker hard bounce | 8 of 8 | 1 of 3 SIGKILLs | 45 | 16–35 |
+
+Each case used 33,333 seed records. Both retained consumer streams in every case independently matched the complete sequence from 0 to 33,332, in order and without duplicates. Every aiokafka seed producer acknowledged all records without send errors. The aiokafka copier runs met the native transaction, restart and broker offset evidence requirements. Each copier-bounce case recorded all three restarts before copying finished.
+
+Every broker-bounce case killed and restarted all three brokers. In each, the copier completed after the first broker was killed and before the second was killed. The original delivery checks completed after the broker bounces. These results establish copying during the first outage and subsequent delivery after recovery; they do not establish active copying through all three broker restarts.
+
+No cleanup errors were reported. Peak sampled container memory across the 24 cases was 2,115.8 MiB and the longest resource-sampling gap was 4.62 seconds. Logs, reports, events and resource samples are retained in `results/20261230T105752Z-2fc441/`. All 146 configured combinations have now been executed, and 142 have passed at least once under normal settings. The four unresolved combinations are the milestone 4 rolling-broker and two-conflict stable-fencing cases described above.

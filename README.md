@@ -131,7 +131,7 @@ The other ordered transaction profiles use the same upstream workload and client
 
 For copier bounces the original test attempts three restarts, skipping those after copying has finished. The runner requires at least one actual restart, checks the signal and associates the restarted aiokafka process with its transactional ID and broker group offset. A hard kill can interrupt an offset commit or its event recording. The runner accepts a recovered position only at the last confirmed commit or the end of a staged batch whose commit was initiated, and still requires the original upstream equality, ordering and duplicate checks and final broker offset verification. Broker bounces require evidence that at least one actual broker shutdown occurred during copying.
 
-All three new Java references passed. The 21 new combinations involving aiokafka are awaiting integration validation. See [VALIDATION.md](VALIDATION.md) for the reference results.
+All eight client combinations passed for each of the three profiles. See [VALIDATION.md](VALIDATION.md) for the results and fault timing.
 
 ## Full-suite inventory
 
