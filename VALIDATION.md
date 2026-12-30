@@ -385,3 +385,18 @@ Each case used 33,333 seed records. Both retained consumer streams in every case
 Every broker-bounce case killed and restarted all three brokers. In each, the copier completed after the first broker was killed and before the second was killed. The original delivery checks completed after the broker bounces. These results establish copying during the first outage and subsequent delivery after recovery; they do not establish active copying through all three broker restarts.
 
 No cleanup errors were reported. Peak sampled container memory across the 24 cases was 2,115.8 MiB and the longest resource-sampling gap was 4.62 seconds. Logs, reports, events and resource samples are retained in `results/20261230T105752Z-2fc441/`. All 146 configured combinations have now been executed, and 142 have passed at least once under normal settings. The four unresolved combinations are the milestone 4 rolling-broker and two-conflict stable-fencing cases described above.
+
+
+### Multi-partition transaction profiles (implementation only)
+
+The four upstream `TransactionsTest.test_transactions` cases with `check_order=False`, isolated KRaft, classic groups, transaction protocol v1 and group-ID offset commits are configured. Each uses nine allocated workers, 100,000 seed records, two input partitions, three output partitions, two assigned-partition copiers with distinct transactional IDs and a shared consumer group, and both verifying consumers in `read_committed` mode. Both copiers preserve their input partition when producing. The unchanged upstream assertions validate record-set equality and absence of duplicates in both output streams.
+
+The existing copier adapter already implements one assigned partition per process. The runner now identifies each copier from its actual remote command, associates completion and restart events with its worker, and reconciles each aiokafka copier's transaction history and final broker offset across restarts. Each partition must have a positive final offset, and the sum of those offsets must equal 100,000. The partition sizes may differ. The original test skips restarts of completed copiers, so an actual restart on at least one of the two copiers is required for client-bounce profiles. Broker-bounce profiles require at least one copier to be active at the first broker kill or clean shutdown.
+
+Pre-execution checks passed:
+
+- Classified the retained Kafka 4.1.1 collection from `results/20261230T104324Z-inventory-fc9d67/` using the updated runner catalog. All four new profiles matched exact collected cases and each has eight configured client combinations. The full inventory remains 1,028 cases and 3,564 matrix combinations, of which 178 across 37 profiles have configured runner paths.
+- All 22 local unit tests passed, including independent progress reconciliation for uneven partition sizes, an interrupted commit on one copier, missing or misattributed completion, inconsistent partition identity and incorrect delivery totals.
+- Reprocessed the retained fault evidence from all 24 ordered restart cases in `results/20261230T105752Z-2fc441/` and the aiokafka copier events from the 12 cases that used it. All satisfied the generalized evidence checks.
+
+No new system test executions have started. Of the 178 configured combinations, 146 have been executed previously, 142 have passed at least once under normal settings, four have no passing result, and 32 are pending. The next execution step is the four Java references, followed by the 28 combinations involving aiokafka.

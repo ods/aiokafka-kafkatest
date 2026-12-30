@@ -103,7 +103,11 @@ The runner supports the existing two producer implementations for seeding and th
 
 **Transaction step 3 – process and broker failures.** Add the other three ordered parameterizations of the same upstream test: clean copier bounces, hard copier bounces and hard broker bounces. Use the same transactional ID and assigned partition on each copier restart, resolve the input position from the broker after initializing the producer, and reconcile transaction evidence across process lifetimes. Confirm the original Java reference for each profile before validating aiokafka substitutions.
 
-**Status:** the three profiles and restart evidence checks are implemented, with 146 configured combinations across 33 profiles. All 24 combinations passed, including the 21 involving aiokafka. Multiple partitions remain the next transaction extension. See [VALIDATION.md](VALIDATION.md) for the results and timing limits.
+**Status:** the three profiles and restart evidence checks are implemented, with 146 configured combinations across 33 profiles. All 24 combinations passed, including the 21 involving aiokafka. See [VALIDATION.md](VALIDATION.md) for the results and timing limits.
+
+**Transaction step 4 – multi-partition copying.** Configure the four remaining `check_order=False` parameterizations with isolated KRaft, classic consumer groups, transaction protocol v1 and group-ID-based transactional offset commits. Retain the original 100,000-message seed, two input partitions, three output partitions, and two independent assigned-partition copiers. Reconcile per-partition progress, process lifetimes, commits and final offsets independently, and check total delivery to both verifying consumers with the original equality and duplicate assertions. Validate each Java reference before the seven aiokafka substitutions for each case.
+
+**Status:** the four profiles and partition-aware runner checks are implemented. The full inventory now has 178 configured combinations across 37 profiles. All 32 new combinations await execution against real brokers. See [VALIDATION.md](VALIDATION.md) for the pre-execution checks.
 
 ## Coverage accounting
 
