@@ -242,7 +242,7 @@ class Docker:
 
 def build_image(docker, args, client_ref, result_root):
     label = hashlib.sha256(f"{args.broker_image}:{client_ref}".encode()).hexdigest()[:16]
-    image = f"aiokafka-kafkatest-poc:{label}"
+    image = f"aiokafka-kafkatest:{label}"
     with tempfile.TemporaryDirectory(dir=WORK, prefix="build-") as temp:
         archive = Path(temp) / "aiokafka.tar"
         run(["git", "-C", str(args.aiokafka_source), "archive", "--format=tar", f"--output={archive}", client_ref])
@@ -810,7 +810,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         case_name += "-copier-aiokafka"
     directory = result_root / case_name
     directory.mkdir()
-    prefix = f"aiokafka-poc-{uuid.uuid4().hex[:10]}"
+    prefix = f"aiokafka-kafkatest-{uuid.uuid4().hex[:10]}"
     network = prefix
     workers = [f"{prefix}-worker-{number:02d}" for number in range(1, node_count + 1)]
     driver = f"{prefix}-driver"
