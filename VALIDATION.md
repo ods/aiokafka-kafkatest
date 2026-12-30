@@ -252,3 +252,37 @@ Additional local evidence (ignored by Git):
 ### Validation after resumption
 
 Seven additional real-broker executions completed after resumption, comprising five passes and two upstream failures. This includes the separately configured rolling-broker diagnostic and the uninterrupted reassignment repeat. Across all milestones, 74 default combinations and two additional group workload-producer combinations have completed a run, out of 114 runner-configured entries. Of the 74 default combinations, 72 have passed at least once under the original configuration. The two remaining default combinations are the rolling-broker and two-conflict stable fencing cases. The single-conflict stable fencing case includes both a failure and a pass. These counts describe the configured subset of the full inventory and preserve the individual run outcomes. Fourteen local regression checks passed after the runner's diagnostic option was added.
+
+### Remaining aiokafka workload-producer combinations
+
+On 2026-12-30, the remaining 38 configured combinations ran sequentially against Kafka 4.1.1 and the pinned aiokafka revision. Each of the 19 group profiles used an aiokafka producer, once with a Java consumer and once with an aiokafka consumer. The original upstream tests and assertions ran against real brokers. Thirty-six combinations passed and two failed upstream assertions.
+
+| Profile | Java consumer | aiokafka consumer |
+| --- | --- | --- |
+| `consumer-bounce-all` | PASS | PASS |
+| `consumer-bounce-rolling` | PASS | PASS |
+| `consumer-failure` | PASS | PASS |
+| `broker-failure-clean` | PASS | PASS |
+| `broker-failure-hard` | PASS | PASS |
+| `consumer-failure-auto-commit` | PASS | PASS |
+| `broker-failure-clean-auto-commit` | PASS | PASS |
+| `broker-failure-hard-auto-commit` | PASS | PASS |
+| `broker-rolling-bounce` | PASS | FAIL |
+| `static-consumer-bounce-all` | PASS | PASS |
+| `dynamic-consumer-bounce-all` | PASS | PASS |
+| `static-consumer-rejoin-all` | PASS | PASS |
+| `static-consumer-bounce-rolling` | PASS | PASS |
+| `dynamic-consumer-bounce-rolling` | PASS | PASS |
+| `static-consumer-rejoin-rolling` | PASS | PASS |
+| `static-fencing-1-all` | PASS | PASS |
+| `static-fencing-1-stable` | PASS | PASS |
+| `static-fencing-2-all` | PASS | PASS |
+| `static-fencing-2-stable` | PASS | FAIL |
+
+The all-aiokafka rolling-broker run completed ten broker restarts, then failed the upstream assertion with eight unexpected group rebalances. Its producer acknowledged 71,109 records with zero send errors. The three consumers logged seven heartbeat session expirations, and the broker logs recorded five rebalance preparations caused by heartbeat expiration. This is consistent with the earlier failures using a Java workload producer. That earlier series includes a passing diagnostic with a 45-second aiokafka session timeout.
+
+The all-aiokafka two-conflict stable-fencing run timed out waiting for the conflict consumers to join. One original consumer was fenced. The remaining original and conflicting consumer for instance 2 each recorded 22 and 21 assignments, respectively, and the broker logged 42 replacements of that instance ID. This repeats the competing membership pattern observed with a Java workload producer, although the upstream timeout occurred at a different assertion. The one-conflict stable case passed with both consumers in this batch, following both a failure and a pass with a Java producer in earlier runs.
+
+The aiokafka producers acknowledged 477,600 records in aggregate and reported zero send errors. The upstream group tests check their own consumption, position and membership assertions, and the producer remains active during consumer shutdown in some scenarios. Acknowledgement and consumption totals therefore describe different workloads and are not compared as an end-to-end delivery assertion. The longest resource-sampling interval was 4.93 seconds, peak sampled per-case memory was 1,744.4 MiB, and no cleanup errors were reported. The retained results, original Ducktape reports, logs and adapter events are in `results/20261230T084756Z-54a1f9/`.
+
+All 114 configured matrix combinations have now been executed. Across the retained results, 110 have passed at least once under their normal settings. The other four pair either producer with an aiokafka consumer in the rolling-broker or two-conflict stable-fencing scenario. This accounting covers the configured subset of the full inventory. The initial failure of the one-conflict stable case remains recorded despite later passes.
