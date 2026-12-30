@@ -347,3 +347,27 @@ On 2026-12-30 all four aiokafka-copier combinations ran sequentially against the
 All three brokers restarted in every run. The copier finished after the first broker was signaled and before the second was signaled, so the runs do not establish copying through all three restarts. These results cover one ordered, single-partition case with clean broker bounces and group-ID-based transactional offset commits. Copier crashes, hard broker bounces and multiple partitions remain unvalidated. There were no reported cleanup errors, and the longest resource-sampling gap was 4.31 seconds. Retained logs, upstream reports and adapter events are in `results/20261230T101431Z-276286/`.
 
 All 122 configured combinations have now been executed. Of these, 118 have passed at least once under their normal settings. The four without a pass remain the milestone 4 rolling-broker and two-conflict stable-fencing cases described above.
+
+## Milestone 5 – ordered copier and hard broker bounces
+
+The third transaction step adds the three remaining ordered parameterizations of `TransactionsTest.test_transactions` in Kafka 4.1.1 with the same single input and output partition, 33,333 seed records, isolated KRaft, classic consumer groups, transaction protocol v1 and group-ID-based transactional offsets. The profiles are `transactions-ordered-copier-bounce` (clean restarts), `transactions-ordered-copier-hard-bounce` (SIGKILL and restart) and `transactions-ordered-broker-hard-bounce` (sequential SIGKILL and restart of three brokers). The original test retains its progress thresholds, timeouts, supervision, fault injection and delivery assertions.
+
+The aiokafka copier now explicitly reads the broker's committed input offset and seeks to it after initializing the producer with the same transactional ID on each process start. Its event stream includes the process ID and the start of each commit attempt. The runner matches process lifetimes with upstream start and signal events, requiring an orderly shutdown after SIGTERM and accepting an interrupted lifetime after SIGKILL. When a commit was initiated but its response was not logged before a kill, the new process may recover either the last confirmed offset or the end of that batch. The original delivery assertions and final broker offset verification remain mandatory. In particular, a staged offset without an initiated commit cannot justify advancing the recovered position.
+
+The original client-bounce test requests three restarts and skips any after completion. The runner requires an actual restart before completion, verifies the signal and process identity, and records the actual number of restarts. For broker bounces it requires all three brokers to be signaled and restarted, including at least one shutdown during active copying.
+
+All 21 local regression checks passed, including rejection of unaccounted offset jumps, incomplete clean shutdowns, missing commit initiation and restart evidence without a corresponding fault. A new complete upstream collection in `results/20261230T104324Z-inventory-fc9d67/` verified the three exact parameterizations and all eight combinations per profile. This brings the configured total to 146 entries across 33 profiles, while the full matrix remains 3,564 entries across 1,028 upstream cases.
+
+The three new Java references ran sequentially against the same pinned Kafka 4.1.1 cluster. All passed the original upstream assertions and runner evidence checks. Both retained consumer streams in each run independently matched the integer sequence from 0 to 33,332, including order and absence of duplicates.
+
+| Profile | Actual faults | Successful commits | Successful aborts | Duration (s) | Peak memory (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Copier clean bounce | 3 SIGTERM restarts | 45 | 18 | 227.37 | 2,071.8 |
+| Copier hard bounce | 3 SIGKILL restarts | 45 | 22 | 275.45 | 2,129.7 |
+| Broker hard bounce | 3 SIGKILL restarts | 45 | 29 | 301.54 | 1,798.3 |
+
+Both copier-bounce references ran four process lifetimes, with all three planned restarts occurring before copy completion. In the hard broker reference the copy completed after the first broker was killed and before that broker restarted. The output was verified after all three brokers had returned. This establishes copying while one broker was down, followed by delivery verification after cluster recovery. The timing leaves recovery of an active copier across multiple broker restarts untested by this particular reference.
+
+All runs completed cleanup without errors. The largest observed memory sample gap was 4.19 seconds. The original reports, logs and resource samples are retained in `results/20261230T104024Z-573c0d/`. The final runner fault checks were also replayed against all three new references and the eight previously passing ordered transaction results, and all passed. The upstream test files and pinned aiokafka source were unchanged.
+
+At this pause point, 125 of the 146 configured combinations have been executed, with 121 having passed at least once under normal settings and four unresolved milestone 4 combinations. The 21 new combinations using aiokafka in any role are awaiting their integration runs. The local checks verify the adapter's evidence requirements, and the Java references establish the real-broker baselines for those runs.
