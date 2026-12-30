@@ -5,7 +5,7 @@ import unittest
 
 from inventory.classify import REVIEWED_CLIENT, REVIEWED_SUITE, case_key, classify
 from inventory.query import compare, select
-from run_suite import BROKER_IMAGE, TESTS
+from run_suite import BROKER_IMAGE, TESTS, copier_choices, supports_aiokafka_copier
 
 INPUTS = {"kafka_suite_revision": REVIEWED_SUITE, "aiokafka_revision": REVIEWED_CLIENT,
           "kafka_broker_image": BROKER_IMAGE, "suite_checkout": "/suite", "aiokafka_source": "/client"}
@@ -71,10 +71,21 @@ class InventoryTest(unittest.TestCase):
 
     def test_transaction_profile_configures_all_three_roles(self):
         aliases = [alias for alias in TESTS if alias.startswith("transactions-")]
-        self.assertEqual(8, len(aliases))
+        self.assertEqual(32, len(aliases))
         data = inventory(*(upstream_case(alias) for alias in aliases))
         for case in data["cases"]:
-            self.assertEqual(8, sum(entry["readiness"] == "runner_configured" for entry in case["matrix"]))
+            alias = case["runner_test"]
+            configured = [entry for entry in case["matrix"] if entry["readiness"] == "runner_configured"]
+            self.assertEqual(8 if supports_aiokafka_copier(alias) else 4, len(configured))
+            self.assertEqual(set(copier_choices(alias, "both")),
+                             {entry["clients"]["transactional_copier"] for entry in configured})
+            for entry in case["matrix"]:
+                if entry["clients"]["transactional_copier"] == "aiokafka" and not supports_aiokafka_copier(alias):
+                    self.assertEqual("unsupported" if case["parameters"]["use_group_metadata"] else "needs_review",
+                                     entry["readiness"])
+            if not supports_aiokafka_copier(alias):
+                with self.assertRaises(ValueError):
+                    copier_choices(alias, "aiokafka")
         args = argparse.Namespace(suite_area="tests", case=None, applicability=None, max_workers=None,
                                   parameters={}, clients={"transactional_copier": "aiokafka"},
                                   readiness="runner_configured", coverage=None)

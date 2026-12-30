@@ -96,7 +96,8 @@ def role_requirements(case, role_name, role, inputs):
             role = block(role, "unsupported", "aiokafka's send_offsets_to_transaction accepts group_id rather than group metadata",
                          "transactional_group_metadata")
         if params.get("use_transactions_v2"):
-            role = block(role, "needs_review", "Verify client participation in transaction protocol v2", "transactions_v2")
+            role = block(role, "needs_review", "aiokafka uses legacy transactional requests; assess legacy copier compatibility with a v2-enabled broker separately",
+                         "transactions_v2")
     if path == "core/compatibility_test_new_broker_test.py" and role_name in ("producer", "consumer"):
         version = params.get(f"{role_name}_version")
         if version and not version.endswith("-SNAPSHOT"):

@@ -5,9 +5,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from run_suite import (read_adapter_evidence, read_fault_evidence, read_transaction_outcomes,
+from run_suite import (read_adapter_evidence, read_fault_evidence, read_java_transaction_protocols, read_transaction_outcomes,
                        verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery,
-                       verified_transactional_copier)
+                       verified_java_transaction_protocol, verified_transactional_copier)
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
@@ -108,6 +108,25 @@ class RecoveryEvidenceTest(unittest.TestCase):
                 for error, committed in ((0, "true"), (0, "false"), (7, "false"))
             ))
             self.assertEqual({"committed": 1, "aborted": 1}, read_transaction_outcomes(directory))
+
+    def test_java_transaction_protocol_requires_expected_version_on_each_copier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            events = []
+            for worker in ("copier-0", "copier-1"):
+                log = directory / "ducktape" / "run" / worker / "transactional_message_copier.log"
+                log.parent.mkdir(parents=True)
+                log.write_text("Begin adding offsets {input-topic-0=offset} for consumer group group to transaction"
+                               " with transaction protocol V2 (org.apache.kafka.clients.producer.internals.TransactionManager)\n")
+                events.append({"event": "start", "role": "transactional_copier", "worker": worker, "teardown": False})
+            protocols = read_java_transaction_protocols(directory)
+            profile = "transactions-multipartition-broker-bounce-v2"
+            self.assertTrue(verified_java_transaction_protocol(profile, protocols, events))
+            self.assertFalse(verified_java_transaction_protocol("transactions-multipartition-broker-bounce", protocols, events))
+            protocols["copier-1"]["v1"] = 1
+            self.assertFalse(verified_java_transaction_protocol(profile, protocols, events))
+            del protocols["copier-1"]
+            self.assertFalse(verified_java_transaction_protocol(profile, protocols, events))
 
     def test_copier_requires_atomic_batch_progress_and_broker_offset(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,6 +256,13 @@ class RecoveryEvidenceTest(unittest.TestCase):
             log.write_text("\n".join(lines))
             faults = read_fault_evidence(directory)
             self.assertTrue(verified_faults(profile, faults))
+            group_metadata_profile = profile + "-group-metadata"
+            self.assertFalse(verified_faults(group_metadata_profile, faults))
+            log.write_text("\n".join(line + " --use-group-metadata" if "--input-partition" in line else line
+                                     for line in lines))
+            metadata_faults = read_fault_evidence(directory)
+            self.assertTrue(verified_faults(group_metadata_profile, metadata_faults))
+            self.assertFalse(verified_faults(profile, metadata_faults))
             # Uneven partition sizes are valid, and only copier 1 was restarted.
             for partition, target in enumerate((46001, 53999)):
                 startup = {"name": "startup_complete", "client": "aiokafka", "role": "transactional_copier",
