@@ -128,7 +128,7 @@ def adapter_readiness(role):
     basic = {"acknowledged_delivery", "group_membership", "offset_commits", "idempotent_produce",
              "assignor:RangeAssignor", "compression:none", "compression:gzip", "repeating_keys",
              "static_membership", "auto_commit", "metadata_recovery_strategy_none", "record_decoding",
-             "message_create_time"}
+             "message_create_time", "read_committed"}
     if set(role.capabilities) - basic:
         return "adapter_extension_needed"
     return "adapter_present_unverified"
@@ -232,7 +232,7 @@ def execution_matrix(case, roles, alias):
             status = "unsupported"
         elif "needs_review" in readiness.values():
             status = "needs_review"
-        elif alias:
+        elif alias and "transactional_copier" not in selected:
             status = "runner_configured"
         elif "adapter_needed" in readiness.values():
             status = "adapter_needed"

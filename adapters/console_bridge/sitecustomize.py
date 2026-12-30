@@ -5,6 +5,7 @@ service, lifecycle, output parser and test assertions, replacing only the
 console executable and its JVM-specific process lookup on this driver.
 """
 
+import os
 import signal
 
 from ducktape.cluster.remoteaccount import RemoteAccount
@@ -39,6 +40,11 @@ def kill_java_processes(self, match, clean_shutdown=True, allow_fail=False):
         self.signal(pid, signal.SIGTERM if clean_shutdown else signal.SIGKILL, allow_fail=allow_fail)
 
 
-ConsoleConsumer.start_cmd = start_cmd
-RemoteAccount.java_pids = java_pids
-RemoteAccount.kill_java_processes = kill_java_processes
+# Ducktape copies logs before the upstream service deletes its work directory.
+ConsoleConsumer.logs["consumer_stdout"]["collect_default"] = True
+ConsoleConsumer.logs["consumer_stderr"]["collect_default"] = True
+
+if os.environ.get("AIOKAFKA_CONSOLE_CLIENT", "aiokafka") == "aiokafka":
+    ConsoleConsumer.start_cmd = start_cmd
+    RemoteAccount.java_pids = java_pids
+    RemoteAccount.kill_java_processes = kill_java_processes

@@ -5,7 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from run_suite import read_adapter_evidence, read_fault_evidence, verified_console_delivery, verified_faults, verified_participation
+from run_suite import (read_adapter_evidence, read_fault_evidence, read_transaction_outcomes,
+                       verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery)
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
@@ -76,3 +77,33 @@ class RecoveryEvidenceTest(unittest.TestCase):
             evidence["auto_commits"] = 0
             evidence["successful_commits"] = 3
             self.assertFalse(verified_participation("consumer-failure-auto-commit", {"consumer": evidence}))
+
+    def test_transactions_require_both_read_committed_consumers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for worker, group in (("worker-1", "concurrent_consumer"), ("worker-2", "verifying_consumer")):
+                events = [{"name": "startup_complete", "client": "aiokafka", "role": "consumer",
+                           "group_id": group, "isolation_level": "read_committed"},
+                          {"name": "records_consumed", "count": 33333}, {"name": "shutdown_complete"}]
+                (directory / f"{worker}.consumer.events.jsonl").write_text("\n".join(json.dumps(event) for event in events))
+            evidence = {"consumer": read_adapter_evidence(directory, "consumer")}
+            counts = {"worker-1": 33333, "worker-2": 33333}
+            self.assertTrue(verified_participation("transactions-ordered-broker-bounce", evidence))
+            self.assertTrue(verified_transaction_delivery(evidence, counts))
+            counts["worker-2"] -= 1
+            self.assertFalse(verified_transaction_delivery(evidence, counts))
+            evidence["consumer"]["workers"]["worker-2.consumer.events.jsonl"]["isolation_levels"] = ["read_uncommitted"]
+            self.assertFalse(verified_participation("transactions-ordered-broker-bounce", evidence))
+
+    def test_transaction_outcomes_count_only_successful_end_txn_responses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            log = directory / "ducktape" / "run" / "transactional_message_copier.log"
+            log.parent.mkdir(parents=True)
+            log.write_text("\n".join(
+                f"Received transactional response EndTxnResponseData(throttleTimeMs=0, errorCode={error}, "
+                f"producerId=-1, producerEpoch=-1) for request EndTxnRequestData(transactionalId='copier-0', "
+                f"producerId=1, producerEpoch=0, committed={committed})"
+                for error, committed in ((0, "true"), (0, "false"), (7, "false"))
+            ))
+            self.assertEqual({"committed": 1, "aborted": 1}, read_transaction_outcomes(directory))

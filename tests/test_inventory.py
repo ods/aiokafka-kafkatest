@@ -69,6 +69,13 @@ class InventoryTest(unittest.TestCase):
         self.assertTrue(all(entry["readiness"] == "unsupported" for entry in result["matrix"]
                             if entry["clients"]["transactional_copier"] == "aiokafka"))
 
+    def test_transaction_profile_only_configures_java_copier(self):
+        case = inventory(upstream_case("transactions-ordered-broker-bounce"))["cases"][0]
+        self.assertEqual(4, sum(entry["readiness"] == "runner_configured" for entry in case["matrix"]))
+        for entry in case["matrix"]:
+            expected = "runner_configured" if entry["clients"]["transactional_copier"] == "java" else "adapter_needed"
+            self.assertEqual(expected, entry["readiness"])
+
     def test_historical_java_client_cannot_be_substituted(self):
         params = {"producer_version": "4.1.1-SNAPSHOT", "consumer_version": "2.1.1"}
         case = collected("core/compatibility_test_new_broker_test.py::ClientCompatibilityTestNewBroker.test_compatibility", params)

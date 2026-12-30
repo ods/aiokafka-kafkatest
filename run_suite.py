@@ -92,9 +92,19 @@ for bounce in (False, True):
             {**GROUP_PARAMETERS, "bounce_brokers": bounce, "reassign_from_offset_zero": from_zero},
         )
 
+TESTS["transactions-ordered-broker-bounce"] = (
+    "core/transactions_test.py::TransactionsTest.test_transactions", 9,
+    {**GROUP_PARAMETERS, "failure_mode": "clean_bounce", "bounce_target": "brokers",
+     "check_order": True, "use_group_metadata": False, "use_transactions_v2": False},
+)
+
+
+def is_transaction(test_name):
+    return test_name == "transactions-ordered-broker-bounce"
+
 
 def is_console(test_name):
-    return test_name.startswith("reassign-")
+    return test_name.startswith("reassign-") or is_transaction(test_name)
 
 
 def is_replication(test_name):
@@ -103,6 +113,8 @@ def is_replication(test_name):
 
 # Expected complete process lifetimes per participating consumer worker.
 def consumer_lifetimes(name):
+    if is_transaction(name):
+        return [1, 1]
     if name == "smoke" or is_replication(name) or is_console(name):
         return [1]
     if name.startswith("consumer-bounce-"):
@@ -117,7 +129,7 @@ def consumer_lifetimes(name):
 
 
 TEST_CLIENT_COUNTS = {
-    name: (0 if name == "smoke" else 2 if is_console(name) and not TESTS[name][2]["reassign_from_offset_zero"] else 1,
+    name: (0 if name == "smoke" else 2 if name.startswith("reassign-") and not TESTS[name][2]["reassign_from_offset_zero"] else 1,
            sum(consumer_lifetimes(name)))
     for name in TESTS
 }
@@ -301,6 +313,13 @@ def read_adapter_evidence(directory, role):
             send_errors=sum(event.get("name") == "producer_send_error" for event in events),
         )
     else:
+        for worker, stream in worker_events.items():
+            startups = [event for event in stream if event.get("name") == "startup_complete"]
+            evidence["workers"][worker].update(
+                records_consumed=sum(event["count"] for event in stream if event.get("name") == "records_consumed"),
+                groups=[event.get("group_id") for event in startups],
+                isolation_levels=[event.get("isolation_level") for event in startups],
+            )
         evidence.update(
             records_consumed=sum(event["count"] for event in events if event.get("name") == "records_consumed"),
             record_events=sum(event.get("name") == "record_data" for event in events),
@@ -343,6 +362,11 @@ def verified_participation(test_name, evidence):
             return False
         if test_name.startswith("static-fencing-"):
             return consumer["fenced"] == TESTS[test_name][2]["num_conflict_consumers"] and consumer["assignments"] >= 3
+        if is_transaction(test_name):
+            return (sorted(group for counts in workers for group in counts["groups"] if group is not None)
+                    == ["concurrent_consumer", "verifying_consumer"]
+                    and all(counts["isolation_levels"] == ["read_committed"]
+                            and counts["records_consumed"] == 33333 for counts in workers))
         commits = consumer["auto_commits"] if TESTS[test_name][2].get("enable_autocommit") or is_console(test_name) else consumer["successful_commits"]
         if test_name != "smoke" and not (consumer["records_consumed"] and commits):
             return False
@@ -360,6 +384,7 @@ def read_fault_evidence(directory):
         return []
     consumer_start = re.compile(r"Running (?:VerifiableConsumer|ConsoleConsumer)-\S+ node \d+ on (\S+)")
     producer_start = re.compile(r"Running VerifiableProducer-\S+ node \d+ on (\S+)")
+    copier_start = re.compile(r"Running TransactionalMessageCopier-\S+ node \d+ on (\S+)")
     kafka_start = re.compile(r"Attempting to start KafkaService \w+ on \S+@(\S+) with command:")
     kill = re.compile(r"\S+@(\S+): Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
     events = []
@@ -369,7 +394,7 @@ def read_fault_evidence(directory):
         if " - runner_client - " in line and "Tearing down..." in line:
             teardown = True
         for pattern, role in ((consumer_start, "consumer"), (producer_start, "producer"),
-                              (kafka_start, "kafka")):
+                              (kafka_start, "kafka"), (copier_start, "transactional_copier")):
             if match := pattern.search(line):
                 worker = match[1]
                 roles[worker] = role
@@ -378,6 +403,8 @@ def read_fault_evidence(directory):
                                ("Verifying partition reassignment...", "reassign_verify")):
             if message in line:
                 events.append({"event": event, "role": "kafka", "teardown": teardown, "log": line})
+        if " : Finished message copy" in line:
+            events.append({"event": "copy_finished", "role": "transactional_copier", "teardown": teardown, "log": line})
         if match := re.search(r"Number of (acked|consumed) records: (\d+)$", line):
             events.append({"event": "delivery_count", "role": "producer" if match[1] == "acked" else "consumer",
                            "count": int(match[2]), "teardown": teardown, "log": line})
@@ -397,7 +424,12 @@ def verified_faults(test_name, events):
     starts = [event for event in active if event["role"] == role and event["event"] == "start"]
     signals = [event for event in active if event["role"] == role and event["event"] == "signal"
                and event["signal"] == expected_signal]
-    if is_console(test_name):
+    if is_transaction(test_name):
+        return (len(starts) == 7 and len(signals) == 3 and len({event["worker"] for event in signals}) == 3
+                and sum(event["role"] == "transactional_copier" and event["event"] == "start" for event in active) == 1
+                and sum(event["event"] == "copy_finished" for event in active) == 1
+                and len({event["worker"] for event in active if event["role"] == "consumer" and event["event"] == "start"}) == 2)
+    if test_name.startswith("reassign-"):
         bounces = 2 if TESTS[test_name][2]["bounce_brokers"] else 0
         return (len(starts) == 5 + bounces and len(signals) == bounces
                 and sum(event["event"] == "reassign_execute" for event in active) == 1
@@ -424,7 +456,7 @@ def verified_faults(test_name, events):
 
 
 def verified_console_delivery(test_name, evidence, events):
-    if not is_console(test_name):
+    if not test_name.startswith("reassign-"):
         return True
     counts = {event["role"]: event["count"] for event in events if event["event"] == "delivery_count"}
     if not counts.get("producer") or not counts.get("consumer"):
@@ -435,6 +467,50 @@ def verified_console_delivery(test_name, evidence, events):
             return False
     if "consumer" in evidence and evidence["consumer"]["records_consumed"] != counts["consumer"]:
         return False
+    return True
+
+
+def read_transaction_delivery(directory):
+    """Count the actual numeric output of both upstream console processes."""
+    counts = {}
+    for file in sorted((directory / "ducktape").glob("**/console_consumer.stdout")):
+        if any((directory / parent).is_symlink() for parent in file.relative_to(directory).parents):
+            continue
+        count = 0
+        for line in file.read_text(errors="replace").splitlines():
+            try:
+                int(line.strip())
+            except ValueError:
+                continue
+            count += 1
+        worker = file.parent.name
+        if worker in counts:
+            raise ValueError(f"multiple console output files for {worker}")
+        counts[worker] = count
+    return counts
+
+
+def read_transaction_outcomes(directory):
+    outcomes = {"committed": 0, "aborted": 0}
+    pattern = re.compile(r"Received transactional response EndTxnResponseData\([^)]*errorCode=0,.*?\).*?for request EndTxnRequestData\([^)]*committed=(true|false)\)")
+    for file in (directory / "ducktape").glob("**/transactional_message_copier.log"):
+        if any((directory / parent).is_symlink() for parent in file.relative_to(directory).parents):
+            continue
+        with file.open(errors="replace") as log:
+            for line in log:
+                if match := pattern.search(line):
+                    outcomes["committed" if match[1] == "true" else "aborted"] += 1
+    return outcomes
+
+
+def verified_transaction_delivery(evidence, counts):
+    if len(counts) != 2 or any(count != 33333 for count in counts.values()):
+        return False
+    if "producer" in evidence and evidence["producer"]["records_acked"] != 33333:
+        return False
+    if "consumer" in evidence:
+        return counts == {worker.removesuffix(".consumer.events.jsonl"): data["records_consumed"]
+                          for worker, data in evidence["consumer"]["workers"].items()}
     return True
 
 
@@ -502,7 +578,10 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                            image, stdout=subprocess.DEVNULL)
             created.append(worker)
 
-        console_bridge = ["--env", "PYTHONPATH=/suite/tests:/adapters/console_bridge"] if is_console(test_name) and consumer == "aiokafka" else []
+        console_bridge = []
+        if is_transaction(test_name) or (is_console(test_name) and consumer == "aiokafka"):
+            console_bridge = ["--env", "PYTHONPATH=/suite/tests:/adapters/console_bridge",
+                              "--env", f"AIOKAFKA_CONSOLE_CLIENT={consumer}"]
         docker.checked("run", "-d", "--init", "--network", network, "--name", driver, *console_bridge,
                        "--mount", f"type=bind,src={ROOT / 'adapters'},dst=/adapters,readonly",
                        "--memory", "800m", "--memory-swap", "800m",
@@ -564,9 +643,14 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             except (OSError, subprocess.SubprocessError) as exc:
                 cleanup_errors.append(str(exc))
         upstream, evidence, fault_evidence = None, {}, []
+        transaction_delivery = {}
+        transaction_outcomes = {}
         try:
             upstream = read_upstream_result(directory, test_path, parameters)
             fault_evidence = read_fault_evidence(directory)
+            if is_transaction(test_name):
+                transaction_delivery = read_transaction_delivery(directory)
+                transaction_outcomes = read_transaction_outcomes(directory)
             for role, client in (("producer", producer), ("consumer", consumer)):
                 if client == "aiokafka":
                     evidence[role] = read_adapter_evidence(directory, role)
@@ -578,7 +662,9 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             if upstream is None or upstream["status"] != "PASS":
                 status = "inconclusive"
             elif not (verified_participation(test_name, evidence) and verified_faults(test_name, fault_evidence)
-                      and verified_console_delivery(test_name, evidence, fault_evidence)):
+                      and verified_console_delivery(test_name, evidence, fault_evidence)
+                      and (not is_transaction(test_name) or (verified_transaction_delivery(evidence, transaction_delivery)
+                                                           and all(transaction_outcomes.values())))):
                 status = "inconclusive"
         elif status == "ducktape_failed" and upstream is None:
             status = "infrastructure_error"
@@ -590,6 +676,10 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                   "peak_sampled_container_memory_mib": peak_memory_mib(directory),
                   "max_resource_sample_gap_seconds": max_resource_sample_gap_seconds(directory),
                   "cleanup_errors": cleanup_errors}
+        if is_transaction(test_name):
+            result["transaction_delivery"] = transaction_delivery
+            result["transaction_outcomes"] = transaction_outcomes
+            result["transactional_copier"] = "java"
         write_json(directory / "result.json", result)
         print(json.dumps({key: value for key, value in result.items() if key != "fault_evidence"}), flush=True)
     return result

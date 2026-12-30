@@ -20,7 +20,7 @@ def parse_args():
     parser.add_argument("--consumer.config", dest="config", type=Path, required=True)
     parser.add_argument("--isolation-level", choices=["read_uncommitted", "read_committed"], required=True)
     parser.add_argument("--from-beginning", action="store_true", required=True)
-    parser.add_argument("--timeout-ms", type=int, required=True)
+    parser.add_argument("--timeout-ms", type=int)
     parser.add_argument("--formatter", choices=["org.apache.kafka.tools.consumer.LoggingMessageFormatter"], required=True)
     parser.add_argument("--consumer-property", action="append", default=[])
     parser.add_argument("--enable-systest-events", action="store_true")
@@ -37,7 +37,7 @@ def parse_args():
         parser.error("only plaintext classic groups are supported")
     args.group_id = props.pop("group.id", None)
     args.client_id = props.pop("client.id", "console-consumer")
-    if not args.group_id or props or args.timeout_ms <= 0:
+    if not args.group_id or props or (args.timeout_ms is not None and args.timeout_ms <= 0):
         parser.error(f"unsupported console configuration: {sorted(props)}")
     return args
 
@@ -56,9 +56,10 @@ async def consume(args):
         loop.add_signal_handler(sig, stop.set)
     try:
         await consumer.start()
-        emit("startup_complete", upstream=False, client="aiokafka", role="consumer", version=aiokafka.__version__)
-        deadline = loop.time() + args.timeout_ms / 1000
-        while not stop.is_set() and loop.time() < deadline:
+        emit("startup_complete", upstream=False, client="aiokafka", role="consumer", version=aiokafka.__version__,
+             group_id=args.group_id, isolation_level=args.isolation_level)
+        deadline = None if args.timeout_ms is None else loop.time() + args.timeout_ms / 1000
+        while not stop.is_set() and (deadline is None or loop.time() < deadline):
             batches = await consumer.getmany(timeout_ms=500, max_records=1000)
             count = 0
             for records in batches.values():
@@ -67,7 +68,8 @@ async def consume(args):
                     count += 1
             if count:
                 emit("records_consumed", upstream=False, count=count)
-                deadline = loop.time() + args.timeout_ms / 1000
+                if args.timeout_ms is not None:
+                    deadline = loop.time() + args.timeout_ms / 1000
     finally:
         await consumer.stop()
     emit("shutdown_complete", upstream=False)

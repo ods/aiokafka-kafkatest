@@ -101,6 +101,19 @@ python3 run_suite.py --aiokafka-source ../aiokafka --test broker-rolling-bounce 
 
 The optional diagnostic setting is recorded in the run inputs and per-case results. It applies to aiokafka VerifiableConsumer profiles and preserves explicit session timeouts supplied by the upstream scenario. The regular profiles continue to use their existing defaults.
 
+### Transaction scenarios
+
+The `transactions-ordered-broker-bounce` profile uses the original `TransactionsTest.test_transactions` ordered, classic-group, transaction-v1 case. It checks both concurrent and subsequent `read_committed` consumption of a transactional copy of 33,333 seed messages while brokers restart. Kafka's Java transactional copier performs the copy with random aborts. The seed producer and both verifying consumers can be selected independently. The first step implements their runner integration and evidence collection; see [VALIDATION.md](VALIDATION.md) for execution status.
+
+Run the Java reference:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka --test transactions-ordered-broker-bounce \
+  --producer java --consumer java
+```
+
+Select `--consumer aiokafka` to use aiokafka for both read-committed verifying consumers. Select `--producer aiokafka` to substitute the seed producer. Both substitutions retain the transactional copier's Java implementation.
+
 ## Full-suite inventory
 
 The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
@@ -126,7 +139,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 114 entries across 29 profiles, including the reliability cases. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 118 entries across 30 profiles, including the reliability cases and the first transaction profile. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 

@@ -89,6 +89,16 @@ At the pause point 42 additional executions completed (39 passed, three upstream
 
 All 114 configured matrix entries have now executed against Kafka 4.1.1 and the pinned aiokafka revision. Of these, 110 have at least one passing result under their normal settings. The four combinations without a pass pair either workload producer with an aiokafka consumer in the rolling-broker or two-conflict stable-fencing scenario. The one-conflict stable-fencing scenario passed on reruns after an initial failure. Further reliability coverage can extend other applicable cases from the full-suite inventory.
 
+## Milestone 5 – specialized coverage
+
+**Transaction step 1 – read-committed consumption.** Configure one ordered `TransactionsTest.test_transactions` case with isolated KRaft, classic consumer groups, transaction protocol v1, clean broker bounces and group-ID-based transactional offset commits. The upstream workload seeds 33,333 messages in a single input partition. Its Java transactional copier uses random aborts while copying to a single output partition. Two independent consumers read the output with `read_committed`, one during the copy and one after completion. The original assertions check equality, order and absence of duplicate messages in both streams.
+
+The runner supports the existing two producer implementations for seeding and the two console consumer implementations, with Java as the transactional copier. The inventory accounts for the copier as a distinct role. The runner captures both console streams, confirms their record counts and verifies three actual broker restarts, copier completion and successful commit and abort responses. The initial aiokafka validation will substitute the read-committed consumers while using Java for seeding and copying. The additional seed-producer combinations can follow.
+
+**Status:** step 1 implemented, Java reference passed, aiokafka execution paused by request. The inventory contains 118 configured matrix entries across 30 profiles. See [VALIDATION.md](VALIDATION.md) for the reference run and its observed commits and aborts.
+
+**Transaction step 2 – transactional copier.** Implement the `TransactionalMessageCopier` contract for assigned-partition copying with native aiokafka transactions, random aborts, and transactional offset commits using a group ID. Validate the original ordered case and extend it to copier crashes, hard broker bounces and multiple partitions. Group-metadata-based transactional offset commits and newer transaction protocol variants require separate capability assessment.
+
 ## Coverage accounting
 
 The inventory records applicability and execution readiness separately from the outcomes of real test runs. The eventual execution accounting uses explicit outcomes: pass (aiokafka exercised and assertions satisfied), failure, unsupported capability, unaffected by aiokafka, infrastructure failure, and inconclusive. Record the reason and the client roles for any test that cannot provide independent evidence about aiokafka. Track upstream changes and report additions and changes to applicability. A mock-based diagnostic may help isolate a defect, but real-broker execution is the acceptance evidence for the system-test lab.

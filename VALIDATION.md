@@ -286,3 +286,26 @@ The all-aiokafka two-conflict stable-fencing run timed out waiting for the confl
 The aiokafka producers acknowledged 477,600 records in aggregate and reported zero send errors. The upstream group tests check their own consumption, position and membership assertions, and the producer remains active during consumer shutdown in some scenarios. Acknowledgement and consumption totals therefore describe different workloads and are not compared as an end-to-end delivery assertion. The longest resource-sampling interval was 4.93 seconds, peak sampled per-case memory was 1,744.4 MiB, and no cleanup errors were reported. The retained results, original Ducktape reports, logs and adapter events are in `results/20261230T084756Z-54a1f9/`.
 
 All 114 configured matrix combinations have now been executed. Across the retained results, 110 have passed at least once under their normal settings. The other four pair either producer with an aiokafka consumer in the rolling-broker or two-conflict stable-fencing scenario. This accounting covers the configured subset of the full inventory. The initial failure of the one-conflict stable case remains recorded despite later passes.
+
+## Milestone 5 – first transaction profile
+
+On 2026-12-30 the runner added the ordered, clean broker bounce parameterization of `core/transactions_test.py::TransactionsTest.test_transactions` under isolated KRaft, classic consumer groups, `use_group_metadata=False` and `use_transactions_v2=False`. The test requests nine workers and uses eight in this parameterization (one controller, three brokers, one seed producer, one transactional copier and two verifying consumers).
+
+The upstream Java copier enables random transaction aborts while copying 33,333 messages from a single input partition to a single output partition. Its two consumers use `read_committed` and separate groups, one consuming during copying and the other reading the completed output. The original upstream assertions compare the input and both output sequences for equality, order and absence of duplicate messages. The console adapter now supports the upstream invocation without an idle timeout and records each consumer's group ID and isolation level. The runner validates both output streams and successful transaction commit and abort responses from the copier's own logs.
+
+| Producer | Consumer | Transactional copier | Outcome |
+| --- | --- | --- | --- |
+| Java | Java | Java | PASS |
+| Java | aiokafka | Java | Pending |
+| aiokafka | Java | Java | Pending |
+| aiokafka | aiokafka | Java | Pending |
+
+The initial all-Java reference passed the upstream assertions, but the runner marked it inconclusive because the upstream console service removed stdout during cleanup before it could be collected independently. The driver now enables the existing Ducktape log collection for console stdout and stderr. The repeated reference passed both upstream assertions and runner evidence checks. Three distinct brokers restarted cleanly, the copier completed, and both retained console streams contained the full sequence from 0 to 33,332 in order. The copier logged 45 successful commit and 30 successful abort `EndTxn` responses. Peak sampled memory was 1,914.5 MiB, the maximum resource-sampling gap was 4.21 seconds, and all workers were cleaned up. The full run took 263.33 seconds, including the upstream service log collection and runner cleanup.
+
+| Evidence | Local result directory |
+| --- | --- |
+| Initial all-Java reference with missing stdout evidence | `results/20261230T093658Z-ee7c79/` |
+| All-Java reference with full evidence | `results/20261230T094218Z-02b5db/` |
+| Refreshed inventory | `results/20261230T094435Z-inventory-60b9da/` |
+
+The inventory matches the new profile to one exact collected case and records four configured combinations with the Java copier. The copier's four aiokafka substitutions remain `adapter_needed`. This brings the configured total to 118 entries across 30 profiles, with the full inventory still containing 1,028 cases and 3,564 matrix combinations. All 17 local regression tests passed, including the transaction participation and successful EndTxn response checks. The console argument parser was also verified in a network-isolated container without starting a client. New transaction scenarios involving aiokafka are pending as requested.
