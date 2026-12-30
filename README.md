@@ -148,6 +148,24 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
   --producer java --consumer java --transactional-copier java
 ```
 
+The remaining 24 isolated-KRaft, classic-group parameterizations of `TransactionsTest.test_transactions` are also configured. Append one of the following suffixes to any of the eight ordered or multi-partition profile names:
+
+| Suffix | Upstream parameters |
+| --- | --- |
+| `-group-metadata` | `use_group_metadata=True`, `use_transactions_v2=False` |
+| `-v2` | `use_group_metadata=False`, `use_transactions_v2=True` |
+| `-group-metadata-v2` | `use_group_metadata=True`, `use_transactions_v2=True` |
+
+These profiles use the original Java transactional copier. The pinned aiokafka revision has group-ID-based transactional offset commits and legacy transaction requests. Each new profile supports four combinations of seed producer and verifying consumers. For example, run a Java reference for a v2 multi-partition hard broker bounce:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka \
+  --test transactions-multipartition-broker-hard-bounce-v2 \
+  --producer java --consumer java --transactional-copier java
+```
+
+Use `--transactional-copier both` to include the aiokafka copier wherever its contract is supported. An explicit aiokafka copier selection for a new profile is rejected before setup. The runner verifies the actual group-metadata option at each copier start and the transaction protocol used to stage offsets from each Java copier's log, in addition to the existing delivery and fault checks. The group-metadata variants still use manual assignment. The new 96 combinations are awaiting their first real-broker execution.
+
 ## Full-suite inventory
 
 The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
@@ -173,7 +191,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 178 entries across 37 profiles, including eight combinations for each of the four ordered and four multi-partition transaction profiles. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 274 entries across 61 profiles, including eight combinations for each of the original eight transaction profiles and four combinations for each of the 24 additional transaction parameterizations. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 

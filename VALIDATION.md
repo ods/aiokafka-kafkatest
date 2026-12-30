@@ -406,3 +406,26 @@ All 16 broker-bounce matrix cases restarted three brokers. In each, both copiers
 All 16 copier-bounce matrix cases restarted each of the two copiers at least twice. In 14 cases each copier restarted three times. In the remaining two cases one copier restarted twice and the other three times, because upstream skips restarting a copier that has already completed. All aiokafka copier histories passed the per-partition transaction and final broker-offset checks.
 
 Peak sampled container memory across the 32 matrix cases was 2,591.5 MiB, and the maximum resource-sampling gap was 4.36 seconds. No cleanup errors were reported. All 178 configured combinations have now been executed. Of these, 174 have passed at least once under normal settings. The four remaining combinations without a passing result are the milestone 4 rolling-broker and two-conflict stable-fencing cases described above.
+
+### Group-metadata API and transaction protocol v2 profiles
+
+The next 24 profiles cover every remaining `TransactionsTest.test_transactions` case with isolated KRaft and the classic consumer group protocol. Each uses the existing ordered or multi-partition workload, clean or hard broker/copier bounce, and upstream delivery assertions.
+
+| Group-metadata API | Transaction protocol | Cases | Configured combinations |
+| --- | --- | ---: | ---: |
+| Enabled | v1 | 8 | 32 |
+| Disabled | v2 | 8 | 32 |
+| Enabled | v2 | 8 | 32 |
+| Total | | 24 | 96 |
+
+These cases retain the Java transactional copier and support independent substitution of the seed producer and both verifying consumers. The group-metadata parameter selects the Java `consumer.groupMetadata()` API in a manually assigned consumer. The v2 parameter enables Kafka's `transaction.version=2` broker feature. The pinned aiokafka client uses `AddOffsetsToTxn`, `TxnOffsetCommit` and `EndTxn` v0 request structures and accepts a group ID in `send_offsets_to_transaction`. Group-metadata copier substitutions remain unsupported. The v2-only aiokafka copier combinations remain `needs_review` pending a separate assessment of compatibility with the upgraded broker protocol. They cannot be selected as configured v2 copier cases.
+
+The runner records the group-metadata option from the actual copier launch command for every process lifetime. It also checks each Java copier's offset-staging log messages for the expected protocol and retains their counts. Missing or contradictory protocol evidence prevents a successful result even if the upstream test passes.
+
+Pre-execution checks passed:
+
+- Reclassified the retained, CLI-verified Kafka 4.1.1 collection from `results/20261230T104324Z-inventory-fc9d67/`. All 61 runner profiles match distinct upstream cases exactly. The full inventory is still 1,028 cases and 3,564 matrix combinations, with 274 configured entries. Of the 192 entries for the 24 new cases, 96 are configured, 64 are unsupported and 32 need review.
+- All 23 local unit tests passed, including profile readiness, copier selection, group-metadata command evidence and per-copier Java transaction protocol evidence.
+- Replayed fault and Java protocol evidence from 39 retained successful Java-copier executions spanning 32 unique client combinations. All passed the updated checks.
+
+New real-broker runs are pending. The next execution batch consists of 24 Java references followed by 72 combinations involving aiokafka. The previously executed 178 combinations and their results are unchanged.
