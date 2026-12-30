@@ -95,9 +95,11 @@ All 114 configured matrix entries have now executed against Kafka 4.1.1 and the 
 
 The runner supports the existing two producer implementations for seeding and the two console consumer implementations, with Java as the transactional copier. The inventory accounts for the copier as a distinct role. The runner captures both console streams, confirms their record counts and verifies three actual broker restarts, copier completion and successful commit and abort responses.
 
-**Status:** step 1 implemented; all four seed-producer and verifying-consumer combinations passed with the Java copier. The inventory contains 118 configured matrix entries across 30 profiles. See [VALIDATION.md](VALIDATION.md) for the results and their coverage limits.
+**Status:** step 1 implemented. All four seed-producer and verifying-consumer combinations passed with the Java copier. See [VALIDATION.md](VALIDATION.md) for the results and their coverage limits.
 
 **Transaction step 2 – transactional copier.** Implement the `TransactionalMessageCopier` contract for assigned-partition copying with native aiokafka transactions, random aborts, and transactional offset commits using a group ID. Validate the original ordered case and extend it to copier crashes, hard broker bounces and multiple partitions. Group-metadata-based transactional offset commits and newer transaction protocol variants require separate capability assessment.
+
+**Status:** the aiokafka copier adapter and runner integration for the original ordered case are implemented. The inventory contains 122 configured combinations across 30 profiles, including four new combinations with the aiokafka copier. The original case must first be validated on real brokers with these clients. Copier crashes, hard broker bounces and multiple partitions remain follow-up parameterizations.
 
 ## Coverage accounting
 

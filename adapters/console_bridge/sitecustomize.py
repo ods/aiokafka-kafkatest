@@ -48,3 +48,6 @@ if os.environ.get("AIOKAFKA_CONSOLE_CLIENT", "aiokafka") == "aiokafka":
     ConsoleConsumer.start_cmd = start_cmd
     RemoteAccount.java_pids = java_pids
     RemoteAccount.kill_java_processes = kill_java_processes
+
+if os.environ.get("AIOKAFKA_TRANSACTIONAL_COPIER") == "aiokafka":
+    import transactional_copier_bridge

@@ -38,6 +38,8 @@ def select(inventory, args):
                                        "--test", case["runner_test"], "--consumer", entry["clients"]["consumer"]]
                 if "producer" in entry["clients"]:
                     item["runner_args"] += ["--producer", entry["clients"]["producer"]]
+                if "transactional_copier" in entry["clients"]:
+                    item["runner_args"] += ["--transactional-copier", entry["clients"]["transactional_copier"]]
             selected.append(item)
     return {"inputs": inventory["inputs"], "count": len(selected), "entries": selected}
 

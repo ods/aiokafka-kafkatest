@@ -11,7 +11,7 @@ from run_suite import BROKER_IMAGE, SUITE_REF, TESTS
 REVIEWED_SUITE = "be816b82d25370ceac697ccf7c88cea873e9b4e3"
 REVIEWED_SUITES = {REVIEWED_SUITE, "13f70256db3c994c590e5d262a7cc50b9e973204"}
 REVIEWED_CLIENT = "b307235066732c28d3a0a09e4c710837575832fc"
-ADAPTERS = {"VerifiableProducer", "VerifiableConsumer", "ConsoleConsumer"}
+ADAPTERS = {"VerifiableProducer", "VerifiableConsumer", "ConsoleConsumer", "TransactionalMessageCopier"}
 STATUSES = ("applicable", "unsupported", "unaffected", "needs_review")
 
 
@@ -128,7 +128,7 @@ def adapter_readiness(role):
     basic = {"acknowledged_delivery", "group_membership", "offset_commits", "idempotent_produce",
              "assignor:RangeAssignor", "compression:none", "compression:gzip", "repeating_keys",
              "static_membership", "auto_commit", "metadata_recovery_strategy_none", "record_decoding",
-             "message_create_time", "read_committed"}
+             "message_create_time", "read_committed", "transactional_copy", "transactional_offset_commit"}
     if set(role.capabilities) - basic:
         return "adapter_extension_needed"
     return "adapter_present_unverified"
@@ -232,7 +232,7 @@ def execution_matrix(case, roles, alias):
             status = "unsupported"
         elif "needs_review" in readiness.values():
             status = "needs_review"
-        elif alias and "transactional_copier" not in selected:
+        elif alias:
             status = "runner_configured"
         elif "adapter_needed" in readiness.values():
             status = "adapter_needed"

@@ -236,13 +236,13 @@ def cluster_file(path, workers):
     write_json(path, {"nodes": nodes})
 
 
-def collect_worker_logs(docker, workers, directory, console=False):
+def collect_worker_logs(docker, workers, directory, console=False, copier=False):
     console_workers = {event["worker"] for event in read_fault_evidence(directory)
                        if event["event"] == "start" and event["role"] == "consumer"} if console else set()
     for worker in workers:
         with (directory / f"{worker}.container.log").open("w") as log:
             docker.run("logs", worker, stdout=log, stderr=subprocess.STDOUT)
-        for role in ("producer", "consumer"):
+        for role in (("producer", "consumer", "transactional_copier") if copier else ("producer", "consumer")):
             docker.run("cp", f"{worker}:/home/ducker/aiokafka-{role}-events.jsonl",
                        str(directory / f"{worker}.{role}.events.jsonl"), capture_output=True)
         if worker in console_workers:
@@ -311,6 +311,20 @@ def read_adapter_evidence(directory, role):
         evidence.update(
             records_acked=sum(event.get("name") == "producer_send_success" for event in events),
             send_errors=sum(event.get("name") == "producer_send_error" for event in events),
+        )
+    elif role == "transactional_copier":
+        for worker, stream in worker_events.items():
+            evidence["workers"][worker].update(
+                startups=[event for event in stream if event.get("name") == "startup_complete"],
+                transactions=[event for event in stream if event.get("name") in (
+                    "transaction_offsets_staged", "transaction_committed", "transaction_aborted")],
+                verified_offsets=[event["offset"] for event in stream if event.get("name") == "committed_offset_verified"],
+                shutdowns=[event for event in stream if event.get("name") == "shutdown_complete"],
+            )
+        evidence.update(
+            transaction_outcomes={"committed": sum(event.get("name") == "transaction_committed" for event in events),
+                                  "aborted": sum(event.get("name") == "transaction_aborted" and event.get("reason") == "random" for event in events)},
+            records_committed=sum(event["count"] for event in events if event.get("name") == "transaction_committed"),
         )
     else:
         for worker, stream in worker_events.items():
@@ -514,6 +528,53 @@ def verified_transaction_delivery(evidence, counts):
     return True
 
 
+def verified_transactional_copier(evidence, events):
+    """Require native transactional commits, aborts and a broker offset readback."""
+    if evidence["started"] != 1 or evidence["stopped"] != 1 or len(evidence["workers"]) != 1:
+        return False
+    worker, data = next(iter(evidence["workers"].items()))
+    if worker.removesuffix(".transactional_copier.events.jsonl") not in {
+        event["worker"] for event in events if event["role"] == "transactional_copier" and event["event"] == "start"
+    }:
+        return False
+    if len(data["startups"]) != 1 or len(data["shutdowns"]) != 1:
+        return False
+    startup = data["startups"][0]
+    if any(startup.get(key) != value for key, value in {
+        "transactional_id": "copier-0", "group_id": "transactions-test-consumer-group",
+        "input_topic": "input-topic", "output_topic": "output-topic", "input_partition": 0,
+        "isolation_level": "read_committed", "auto_commit": False, "start_offset": 0, "end_offset": 33333,
+    }.items()):
+        return False
+    offset, staged = 0, None
+    for event in data["transactions"]:
+        name = event["name"]
+        if name == "transaction_aborted" and event.get("rewound_offset") != offset:
+            return False
+        if name == "transaction_aborted" and event.get("reason") == "error":
+            if staged is not None:
+                return False
+            continue
+        count, next_offset = event.get("count", 0), event.get("offset")
+        if not 0 < count <= 750 or next_offset != offset + count:
+            return False
+        if name == "transaction_offsets_staged":
+            if staged is not None:
+                return False
+            staged = next_offset
+        else:
+            if staged != next_offset:
+                return False
+            staged = None
+            if name == "transaction_committed":
+                offset = next_offset
+    return (staged is None and offset == evidence["records_committed"] == 33333
+            and data["verified_offsets"] == [33333]
+            and data["shutdowns"][0].get("remaining") == 0
+            and data["shutdowns"][0].get("consumed") == 33333
+            and all(evidence["transaction_outcomes"].values()))
+
+
 def peak_memory_mib(directory):
     samples = directory / "resources.jsonl"
     if not samples.exists():
@@ -541,9 +602,11 @@ def max_resource_sample_gap_seconds(directory):
 
 
 def run_case(docker, image, suite, test_name, producer, consumer, result_root, timeout,
-             aiokafka_session_timeout_ms=None):
+             aiokafka_session_timeout_ms=None, transactional_copier="java"):
     test_path, node_count, parameters = TESTS[test_name]
     case_name = f"{test_name}-{producer}-{consumer}" if producer else f"{test_name}-{consumer}"
+    if is_transaction(test_name) and transactional_copier == "aiokafka":
+        case_name += "-copier-aiokafka"
     directory = result_root / case_name
     directory.mkdir()
     prefix = f"aiokafka-poc-{uuid.uuid4().hex[:10]}"
@@ -581,7 +644,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         console_bridge = []
         if is_transaction(test_name) or (is_console(test_name) and consumer == "aiokafka"):
             console_bridge = ["--env", "PYTHONPATH=/suite/tests:/adapters/console_bridge",
-                              "--env", f"AIOKAFKA_CONSOLE_CLIENT={consumer}"]
+                              "--env", f"AIOKAFKA_CONSOLE_CLIENT={consumer}",
+                              "--env", f"AIOKAFKA_TRANSACTIONAL_COPIER={transactional_copier}"]
         docker.checked("run", "-d", "--init", "--network", network, "--name", driver, *console_bridge,
                        "--mount", f"type=bind,src={ROOT / 'adapters'},dst=/adapters,readonly",
                        "--memory", "800m", "--memory-swap", "800m",
@@ -630,7 +694,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
     finally:
         try:
             collect_worker_logs(docker, [worker for worker in workers if worker in created], directory,
-                                console=is_console(test_name))
+                                console=is_console(test_name),
+                                copier=is_transaction(test_name) and transactional_copier == "aiokafka")
         except (OSError, subprocess.SubprocessError) as exc:
             (directory / "log-collection-error.txt").write_text(f"{exc}\n")
         cleanup_errors = []
@@ -650,7 +715,11 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             fault_evidence = read_fault_evidence(directory)
             if is_transaction(test_name):
                 transaction_delivery = read_transaction_delivery(directory)
-                transaction_outcomes = read_transaction_outcomes(directory)
+                if transactional_copier == "aiokafka":
+                    evidence["transactional_copier"] = read_adapter_evidence(directory, "transactional_copier")
+                    transaction_outcomes = evidence["transactional_copier"]["transaction_outcomes"]
+                else:
+                    transaction_outcomes = read_transaction_outcomes(directory)
             for role, client in (("producer", producer), ("consumer", consumer)):
                 if client == "aiokafka":
                     evidence[role] = read_adapter_evidence(directory, role)
@@ -664,7 +733,9 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             elif not (verified_participation(test_name, evidence) and verified_faults(test_name, fault_evidence)
                       and verified_console_delivery(test_name, evidence, fault_evidence)
                       and (not is_transaction(test_name) or (verified_transaction_delivery(evidence, transaction_delivery)
-                                                           and all(transaction_outcomes.values())))):
+                                                           and all(transaction_outcomes.values())
+                                                           and (transactional_copier == "java" or verified_transactional_copier(
+                                                               evidence["transactional_copier"], fault_evidence))))):
                 status = "inconclusive"
         elif status == "ducktape_failed" and upstream is None:
             status = "infrastructure_error"
@@ -679,7 +750,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         if is_transaction(test_name):
             result["transaction_delivery"] = transaction_delivery
             result["transaction_outcomes"] = transaction_outcomes
-            result["transactional_copier"] = "java"
+            result["transactional_copier"] = transactional_copier
         write_json(directory / "result.json", result)
         print(json.dumps({key: value for key, value in result.items() if key != "fault_evidence"}), flush=True)
     return result
@@ -697,6 +768,8 @@ def main():
     parser.add_argument("--consumer", "--client", choices=["java", "aiokafka", "both"], default="both")
     parser.add_argument("--producer", choices=["java", "aiokafka", "both"],
                         help="default: both for replication/reassignment, Java for group; smoke uses no producer")
+    parser.add_argument("--transactional-copier", choices=["java", "aiokafka", "both"], default="java",
+                        help="transaction profiles only; default: java")
     parser.add_argument("--aiokafka-session-timeout-ms", type=int,
                         help="diagnostic session timeout for aiokafka VerifiableConsumer; upstream explicit settings take precedence")
     parser.add_argument("--timeout", type=int, default=600, help="per-case timeout in seconds")
@@ -704,6 +777,8 @@ def main():
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     tests = TESTS if not args.test or "all" in args.test else dict.fromkeys(args.test)
+    if args.transactional_copier != "java" and not any(is_transaction(test) for test in tests):
+        parser.error("--transactional-copier requires a transaction profile")
     if args.aiokafka_session_timeout_ms is not None:
         if args.aiokafka_session_timeout_ms <= 0:
             parser.error("--aiokafka-session-timeout-ms must be positive")
@@ -721,6 +796,7 @@ def main():
         "kafka_suite_revision": suite_ref, "kafka_broker_image": args.broker_image,
         "aiokafka_revision": client_ref, "worker_image_id": docker.output("image", "inspect", "--format", "{{.Id}}", image),
         "aiokafka_session_timeout_ms": args.aiokafka_session_timeout_ms,
+        "transactional_copier": args.transactional_copier,
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "adapter_sha256": {str(file.relative_to(ROOT / "adapters")): hashlib.sha256(file.read_bytes()).hexdigest()
                            for file in sorted((ROOT / "adapters").rglob("*.py"))},
@@ -733,11 +809,15 @@ def main():
         producers = ["java", "aiokafka"] if producer_selection == "both" else [producer_selection]
         if TEST_CLIENT_COUNTS[test][0] == 0:
             producers = [None]
+        copiers = ["java"]
+        if is_transaction(test):
+            copiers = ["java", "aiokafka"] if args.transactional_copier == "both" else [args.transactional_copier]
         for producer in producers:
             for consumer in consumers:
-                summary.append(run_case(docker, image, suite, test, producer, consumer, result_root, args.timeout,
-                                        args.aiokafka_session_timeout_ms))
-                write_json(result_root / "summary.json", summary)
+                for copier in copiers:
+                    summary.append(run_case(docker, image, suite, test, producer, consumer, result_root, args.timeout,
+                                            args.aiokafka_session_timeout_ms, transactional_copier=copier))
+                    write_json(result_root / "summary.json", summary)
     return 0 if all(case["status"] == "passed" and not case["cleanup_errors"] for case in summary) else 1
 
 

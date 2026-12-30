@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from run_suite import (read_adapter_evidence, read_fault_evidence, read_transaction_outcomes,
-                       verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery)
+                       verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery,
+                       verified_transactional_copier)
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
@@ -107,3 +108,31 @@ class RecoveryEvidenceTest(unittest.TestCase):
                 for error, committed in ((0, "true"), (0, "false"), (7, "false"))
             ))
             self.assertEqual({"committed": 1, "aborted": 1}, read_transaction_outcomes(directory))
+
+    def test_copier_requires_atomic_batch_progress_and_broker_offset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            startup = {"name": "startup_complete", "client": "aiokafka", "role": "transactional_copier",
+                       "transactional_id": "copier-0", "group_id": "transactions-test-consumer-group",
+                       "input_topic": "input-topic", "output_topic": "output-topic", "input_partition": 0,
+                       "isolation_level": "read_committed", "auto_commit": False, "start_offset": 0, "end_offset": 33333}
+            events = [startup, {"name": "transaction_offsets_staged", "offset": 750, "count": 750},
+                      {"name": "transaction_aborted", "offset": 750, "count": 750, "reason": "random", "rewound_offset": 0}]
+            for start in range(0, 33333, 750):
+                end = min(start + 750, 33333)
+                events.extend({"name": name, "offset": end, "count": end - start}
+                              for name in ("transaction_offsets_staged", "transaction_committed"))
+            events.extend([{"name": "committed_offset_verified", "offset": 33333},
+                           {"name": "shutdown_complete", "consumed": 33333, "remaining": 0}])
+            (directory / "worker.transactional_copier.events.jsonl").write_text(
+                "\n".join(json.dumps(event) for event in events))
+            evidence = read_adapter_evidence(directory, "transactional_copier")
+            faults = [{"role": "transactional_copier", "event": "start", "worker": "worker"}]
+            self.assertTrue(verified_transactional_copier(evidence, faults))
+            self.assertEqual({"committed": 45, "aborted": 1}, evidence["transaction_outcomes"])
+            data = evidence["workers"]["worker.transactional_copier.events.jsonl"]
+            data["verified_offsets"] = [33332]
+            self.assertFalse(verified_transactional_copier(evidence, faults))
+            data["verified_offsets"] = [33333]
+            data["transactions"].pop(2)  # first committed batch's offset staging
+            self.assertFalse(verified_transactional_copier(evidence, faults))
