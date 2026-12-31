@@ -461,3 +461,11 @@ Pre-execution checks passed:
 - Re-extracted fault evidence from all 167 retained passing transaction executions (including repeated references). All passed the updated topology and fault checks.
 
 The planned execution batch consists of 32 Java references followed by 128 combinations involving aiokafka. No new system test scenarios have been run. The previously recorded outcomes remain 270 of 274 executed combinations passed at least once, with four unresolved reliability combinations. The 160 new combinations are pending real-broker validation.
+
+#### Combined-KRaft run and artifact storage
+
+The initial combined-KRaft run passed all 32 Java references, all 32 Java-producer/aiokafka-consumer combinations and 19 aiokafka-producer/Java-consumer combinations. The next case's upstream report recorded PASS, but Ducktape failed while copying logs because the host volume filled. The following case was interrupted. The 253 GiB results directory was subsequently archived case by case, preserving reports and per-file SHA-256 manifests, and fell to 2.9 GiB.
+
+The runner now compresses and verifies Ducktape artifacts after each case and can stream the evidence from existing archives. All 25 local unit tests passed. Fault, delivery, transaction outcome and protocol evidence re-read from two previously archived cases exactly matched their saved results.
+
+The disk-full case passed on retry in `results/20261231T144840Z-fe7311/`. Both consumers received 33,333 records, the aiokafka producer acknowledged all records without errors, and the Java copier used transaction protocol v2. The runner verified and compressed 2,412,928,122 bytes of Ducktape artifacts to 2,834,278 bytes. The remaining 76 combinations are running; their outcomes require analysis after the batch completes.
