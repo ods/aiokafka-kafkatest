@@ -178,7 +178,7 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
   --producer java --consumer java --transactional-copier java
 ```
 
-The 32 combined-KRaft profiles support 160 configured combinations, including 32 Java references and 128 with aiokafka substitutions. The eight group-ID transaction-v1 cases support all eight client combinations each. The 24 group-metadata or v2 cases support four combinations each with the Java copier. Real-broker validation of these combined-KRaft profiles is pending.
+The 32 combined-KRaft profiles support 160 configured combinations, including 32 Java references and 128 with aiokafka substitutions. The eight group-ID transaction-v1 cases support all eight client combinations each. The 24 group-metadata or v2 cases support four combinations each with the Java copier. All 160 combinations passed real-broker validation, including shutdown of the sole controller while copying was active and its subsequent restart in every broker-bounce case. Together with isolated KRaft, all 320 configured classic-group transaction combinations have passed. See [VALIDATION.md](VALIDATION.md) for the results and fault timing.
 
 ## Full-suite inventory
 

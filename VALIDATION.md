@@ -460,7 +460,7 @@ Pre-execution checks passed:
 - All 24 local unit tests passed, including correct topology recognition for broker and copier bounces, rejection of a combined-controller restart with different roles or a missing signal, and existing client selection and transaction evidence checks.
 - Re-extracted fault evidence from all 167 retained passing transaction executions (including repeated references). All passed the updated topology and fault checks.
 
-The planned execution batch consists of 32 Java references followed by 128 combinations involving aiokafka. No new system test scenarios have been run. The previously recorded outcomes remain 270 of 274 executed combinations passed at least once, with four unresolved reliability combinations. The 160 new combinations are pending real-broker validation.
+The execution batch consisted of 32 Java references followed by 128 combinations involving aiokafka. All 160 distinct combinations passed with the pinned Kafka 4.1.1 and aiokafka revisions on 2026-12-31, including the upstream assertions and runner evidence checks.
 
 #### Combined-KRaft run and artifact storage
 
@@ -468,4 +468,43 @@ The initial combined-KRaft run passed all 32 Java references, all 32 Java-produc
 
 The runner now compresses and verifies Ducktape artifacts after each case and can stream the evidence from existing archives. All 25 local unit tests passed. Fault, delivery, transaction outcome and protocol evidence re-read from two previously archived cases exactly matched their saved results.
 
-The disk-full case passed on retry in `results/20261231T144840Z-fe7311/`. Both consumers received 33,333 records, the aiokafka producer acknowledged all records without errors, and the Java copier used transaction protocol v2. The runner verified and compressed 2,412,928,122 bytes of Ducktape artifacts to 2,834,278 bytes. The remaining 76 combinations are running; their outcomes require analysis after the batch completes.
+The disk-full case passed on retry in `results/20261231T144840Z-fe7311/`. Both consumers received 33,333 records, the aiokafka producer acknowledged all records without errors, and the Java copier used transaction protocol v2. The runner verified and compressed 2,412,928,122 bytes of Ducktape artifacts to 2,834,278 bytes. The remaining 76 combinations also passed. All 77 successful executions after the interruption were archived automatically, reducing 200.1 GB of Ducktape artifacts to 460.1 MB. All 160 passing case directories have archives and manifests, with 421.4 GB of original artifacts compressed to 944.1 MB in total. The complete results directory, including earlier runs and uncompressed reports and events, occupied 3.9 GiB at the end of the batch.
+
+#### Combined-KRaft validation results
+
+| Seed producer | Verifying consumers | Transactional copier | Passed |
+| --- | --- | --- | ---: |
+| Java | Java | Java | 32 of 32 |
+| Java | aiokafka | Java | 32 of 32 |
+| aiokafka | Java | Java | 32 of 32 |
+| aiokafka | aiokafka | Java | 32 of 32 |
+| Java | Java | aiokafka | 8 of 8 |
+| Java | aiokafka | aiokafka | 8 of 8 |
+| aiokafka | Java | aiokafka | 8 of 8 |
+| aiokafka | aiokafka | aiokafka | 8 of 8 |
+| **Total** | | | **160 of 160** |
+
+Every case delivered the complete workload to both `read_committed` consumers under the upstream equality, ordering (where requested) and duplicate assertions. Each stream contained 33,333 records in ordered cases and 100,000 in multi-partition cases. The 80 aiokafka seed producers acknowledged every record without send errors. Every case recorded successful transactions and random aborts. The Java copier used the expected transaction protocol in all 128 executions (64 v1 and 64 v2), and the 32 aiokafka copier executions satisfied the per-partition progress, restart and final broker-offset checks.
+
+One ordered hard copier-bounce case, with aiokafka as seed producer and copier and Java as consumer, exercised recovery from an interrupted commit. The copier logged `transaction_commit_started` at offset 15,750, was killed before recording the successful commit event, and resumed at the broker-committed offset 15,750. Its subsequent transactions reached 33,333, and both verifying consumers received all records without duplicates. The local successful-commit events accounted for 32,583 records, with the remaining 750 reconciled from the committed broker offset on restart.
+
+All 80 broker-bounce cases restarted each of the three brokers, including the sole controller co-located with a broker. All copiers were active when that controller was shut down or killed. Copying remained active at controller restart in 79 cases and finished before that start in one ordered case. In the 40 ordered cases, copying remained active at the second broker shutdown in 21 cases. Of the 40 multi-partition cases, both copiers were active at the second shutdown in 21 cases, one was active in 16, and both had finished in three. Copying had finished before the third broker shutdown in every case. The upstream assertions validated delivery after the broker restart sequence.
+
+All 40 ordered copier-bounce cases restarted the copier three times. Among the 40 multi-partition copier-bounce cases, 31 restarted both copiers three times and nine restarted one copier twice and the other three times. This follows the upstream rule to skip completed copiers. None of the 80 copier-bounce cases restarted Kafka processes.
+
+| Workload | Target | Failure mode | Cases passed | Observed successful commits per case | Observed random aborts per case |
+| --- | --- | --- | ---: | ---: | ---: |
+| Ordered | Brokers | Clean | 20 | 45 | 12–40 |
+| Ordered | Brokers | Hard | 20 | 45 | 9–36 |
+| Ordered | Copiers | Clean | 20 | 45 | 13–37 |
+| Ordered | Copiers | Hard | 20 | 44–45 | 15–32 |
+| Multi-partition | Brokers | Clean | 20 | 134–135 | 43–86 |
+| Multi-partition | Brokers | Hard | 20 | 134–135 | 46–89 |
+| Multi-partition | Copiers | Clean | 20 | 132–135 | 48–76 |
+| Multi-partition | Copiers | Hard | 20 | 134–135 | 51–75 |
+
+The final audit matched all 160 combinations to the configured catalog, checked the saved upstream statuses, re-evaluated fault, delivery and copier evidence, matched the per-case result files to their batch summaries, and confirmed the presence and recorded sizes of the 160 passing archives. Peak sampled container memory was 2,515.3 MiB and the longest sampling gap was 5.91 seconds. No cleanup errors were reported. Successful case durations ranged from 227.73 to 355.79 seconds, totaling approximately 12 hours and 35 minutes of sequential case execution, excluding the interrupted attempt and batch setup.
+
+Results are retained in `results/20261231T060116Z-759da2/`, `results/20261231T083336Z-4b4441/`, `results/20261231T110615Z-023339/`, `results/20261231T144840Z-fe7311/`, `results/20261231T145246Z-16f055/`, `results/20261231T155033Z-e6aac3/` and `results/20261231T182341Z-3170b7/`. The third directory also retains the superseded infrastructure failure.
+
+All 320 configured classic-group `TransactionsTest.test_transactions` combinations across isolated and combined KRaft have passed. All 434 configured combinations across the suite have now been executed, with 430 passing at least once under normal settings and four unresolved milestone 4 reliability combinations. The newer consumer group protocol, group-mode transactional copying, mixed broker versions, upgrades and transactional producer benchmarks remain outside the configured transaction coverage.
