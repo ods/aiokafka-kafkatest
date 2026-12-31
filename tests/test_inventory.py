@@ -71,7 +71,14 @@ class InventoryTest(unittest.TestCase):
 
     def test_transaction_profile_configures_all_three_roles(self):
         aliases = [alias for alias in TESTS if alias.startswith("transactions-")]
-        self.assertEqual(32, len(aliases))
+        self.assertEqual(64, len(aliases))
+        combined = [alias for alias in aliases if alias.endswith("-combined-kraft")]
+        self.assertEqual(32, len(combined))
+        for alias in combined:
+            symbol, workers, params = TESTS[alias]
+            self.assertEqual(TESTS[alias.removesuffix("-combined-kraft")],
+                             (symbol, workers, {**params, "metadata_quorum": "ISOLATED_KRAFT"}))
+            self.assertEqual("COMBINED_KRAFT", params["metadata_quorum"])
         data = inventory(*(upstream_case(alias) for alias in aliases))
         for case in data["cases"]:
             alias = case["runner_test"]
@@ -90,7 +97,7 @@ class InventoryTest(unittest.TestCase):
                                   parameters={}, clients={"transactional_copier": "aiokafka"},
                                   readiness="runner_configured", coverage=None)
         selection = select(data, args)
-        self.assertEqual(32, selection["count"])
+        self.assertEqual(64, selection["count"])
         for entry in selection["entries"]:
             self.assertEqual(["--transactional-copier", "aiokafka"], entry["runner_args"][-2:])
 

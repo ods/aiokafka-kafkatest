@@ -221,7 +221,8 @@ class RecoveryEvidenceTest(unittest.TestCase):
         def event(role, name, worker=None, **fields):
             return {"role": role, "event": name, "worker": worker, "teardown": False, **fields}
 
-        faults = [event("kafka", "start", f"kafka-{i}") for i in range(4)]
+        faults = [event("kafka", "start", f"kafka-{i}", process_roles=["controller" if i == 0 else "broker"])
+                  for i in range(4)]
         faults += [event("transactional_copier", "start", "copier", transactional_id="copier-0", input_partition=0),
                    event("consumer", "start", "concurrent"),
                    event("transactional_copier", "signal", "copier", signal=9),
@@ -232,6 +233,11 @@ class RecoveryEvidenceTest(unittest.TestCase):
         self.assertFalse(verified_faults("transactions-ordered-copier-bounce", faults))
         faults[6]["signal"] = 15
         self.assertTrue(verified_faults("transactions-ordered-copier-bounce", faults))
+        combined = faults[1:]
+        combined[0]["process_roles"] = ["broker", "controller"]
+        self.assertTrue(verified_faults("transactions-ordered-copier-bounce-combined-kraft", combined))
+        self.assertFalse(verified_faults("transactions-ordered-copier-bounce", combined))
+        combined[0]["process_roles"] = ["broker"]
         del faults[6:8]
         self.assertFalse(verified_faults("transactions-ordered-copier-bounce", faults))
 
@@ -247,7 +253,8 @@ class RecoveryEvidenceTest(unittest.TestCase):
                         f"ducker@copier-{partition}: Running ssh command: java --transactional-id copier-{partition} "
                         f"--consumer-group transactions-test-consumer-group --input-partition {partition}"]
 
-            lines = [f"Attempting to start KafkaService concurrently on ducker@broker-{i} with command: kafka-server-start.sh"
+            lines = [f"process.roles={'controller' if i == 0 else 'broker'}\n"
+                     f"Attempting to start KafkaService concurrently on ducker@broker-{i} with command: kafka-server-start.sh"
                      for i in range(4)]
             lines += start(0) + start(1) + ["Running ConsoleConsumer-0-123 node 1 on concurrent",
                                           "ducker@copier-1: Running ssh command: kill -9 42"] + start(1)
@@ -311,12 +318,13 @@ class RecoveryEvidenceTest(unittest.TestCase):
         def event(role, name, worker=None, **fields):
             return {"role": role, "event": name, "worker": worker, "teardown": False, **fields}
 
-        faults = [event("kafka", "start", f"kafka-{i}") for i in range(4)]
+        faults = [event("kafka", "start", f"kafka-{i}", process_roles=["controller" if i == 0 else "broker"])
+                  for i in range(4)]
         faults += [event("transactional_copier", "start", "copier", transactional_id="copier-0", input_partition=0),
                    event("consumer", "start", "concurrent")]
         for i in range(1, 4):
             faults.extend([event("kafka", "signal", f"kafka-{i}", signal=9),
-                           event("kafka", "start", f"kafka-{i}")])
+                           event("kafka", "start", f"kafka-{i}", process_roles=["broker"])])
         faults += [event("transactional_copier", "copy_finished", "copier", transactional_id="copier-0"), event("consumer", "start", "verifying")]
         profile = "transactions-ordered-broker-hard-bounce"
         self.assertTrue(verified_faults(profile, faults))
@@ -327,3 +335,36 @@ class RecoveryEvidenceTest(unittest.TestCase):
         faults.insert(-1, finished)
         faults[7]["worker"] = "kafka-0"
         self.assertFalse(verified_faults(profile, faults))
+
+    def test_combined_kraft_transactions_require_a_restarted_combined_controller(self):
+        profile = "transactions-ordered-broker-hard-bounce-combined-kraft"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            log = directory / "ducktape" / "run" / "test_log.debug"
+            log.parent.mkdir(parents=True)
+
+            def start(i):
+                roles = "broker,controller" if i == 0 else "broker"
+                return [f"process.roles={roles}",
+                        f"Attempting to start KafkaService serially on ducker@broker-{i} with command: kafka-server-start.sh"]
+
+            lines = start(0) + start(1) + start(2)
+            lines += ["Running TransactionalMessageCopier-0-123 node 1 on copier",
+                      "ducker@copier: Running ssh command: java --transactional-id copier-0 --consumer-group transactions-test-consumer-group --input-partition 0",
+                      "Running ConsoleConsumer-0-123 node 1 on concurrent"]
+            for i in range(3):
+                lines += [f"ducker@broker-{i}: Running ssh command: kill -9 42"] + start(i)
+            lines += ["copier-0 : Finished message copy", "Running ConsoleConsumer-0-456 node 1 on verifying"]
+            log.write_text("\n".join(lines))
+            faults = read_fault_evidence(directory)
+            self.assertTrue(verified_faults(profile, faults))
+            self.assertFalse(verified_faults("transactions-ordered-broker-hard-bounce", faults))
+            controller_restart = next(event for event in faults[4:] if event["role"] == "kafka" and event["event"] == "start"
+                                      and event["worker"] == "broker-0")
+            controller_restart["process_roles"] = ["broker"]
+            self.assertFalse(verified_faults(profile, faults))
+            controller_restart["process_roles"] = ["broker", "controller"]
+            controller_signal = next(event for event in faults if event["role"] == "kafka" and event["event"] == "signal"
+                                     and event["worker"] == "broker-0")
+            faults.remove(controller_signal)
+            self.assertFalse(verified_faults(profile, faults))

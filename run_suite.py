@@ -92,26 +92,31 @@ for bounce in (False, True):
             {**GROUP_PARAMETERS, "bounce_brokers": bounce, "reassign_from_offset_zero": from_zero},
         )
 
-for name, target, mode in (
-    ("broker-bounce", "brokers", "clean_bounce"),
-    ("broker-hard-bounce", "brokers", "hard_bounce"),
-    ("copier-bounce", "clients", "clean_bounce"),
-    ("copier-hard-bounce", "clients", "hard_bounce"),
+for quorum_suffix, metadata_quorum in (
+    ("", "ISOLATED_KRAFT"),
+    ("-combined-kraft", "COMBINED_KRAFT"),
 ):
-    for ordered in (True, False):
-        workload = "ordered" if ordered else "multipartition"
-        for suffix, group_metadata, transactions_v2 in (
-            ("", False, False),
-            ("-group-metadata", True, False),
-            ("-v2", False, True),
-            ("-group-metadata-v2", True, True),
-        ):
-            TESTS[f"transactions-{workload}-{name}{suffix}"] = (
-                "core/transactions_test.py::TransactionsTest.test_transactions", 9,
-                {**GROUP_PARAMETERS, "failure_mode": mode, "bounce_target": target,
-                 "check_order": ordered, "use_group_metadata": group_metadata,
-                 "use_transactions_v2": transactions_v2},
-            )
+    for name, target, mode in (
+        ("broker-bounce", "brokers", "clean_bounce"),
+        ("broker-hard-bounce", "brokers", "hard_bounce"),
+        ("copier-bounce", "clients", "clean_bounce"),
+        ("copier-hard-bounce", "clients", "hard_bounce"),
+    ):
+        for ordered in (True, False):
+            workload = "ordered" if ordered else "multipartition"
+            for suffix, group_metadata, transactions_v2 in (
+                ("", False, False),
+                ("-group-metadata", True, False),
+                ("-v2", False, True),
+                ("-group-metadata-v2", True, True),
+            ):
+                TESTS[f"transactions-{workload}-{name}{suffix}{quorum_suffix}"] = (
+                    "core/transactions_test.py::TransactionsTest.test_transactions", 9,
+                    {**GROUP_PARAMETERS, "metadata_quorum": metadata_quorum,
+                     "failure_mode": mode, "bounce_target": target,
+                     "check_order": ordered, "use_group_metadata": group_metadata,
+                     "use_transactions_v2": transactions_v2},
+                )
 
 
 def is_transaction(test_name):
@@ -437,10 +442,14 @@ def read_fault_evidence(directory):
     roles = {}
     copier_starts = {}
     copier_workers = {}
+    kafka_roles = []
     teardown = False
     for line in logs[0].read_text(errors="replace").splitlines():
         if " - runner_client - " in line and "Tearing down..." in line:
             teardown = True
+        # KafkaService logs the generated properties before each process start.
+        if line.startswith("process.roles="):
+            kafka_roles = sorted(line.split("=", 1)[1].split(","))
         for pattern, role in ((consumer_start, "consumer"), (producer_start, "producer"),
                               (kafka_start, "kafka"), (copier_start, "transactional_copier")):
             if match := pattern.search(line):
@@ -450,6 +459,9 @@ def read_fault_evidence(directory):
                 events.append(event)
                 if role == "transactional_copier":
                     copier_starts[worker] = event
+                if role == "kafka":
+                    event["process_roles"] = kafka_roles
+                    kafka_roles = []
         if match := copier_command.search(line):
             worker, transactional_id, partition = match.groups()
             if worker in copier_starts:
@@ -518,8 +530,21 @@ def verified_transaction_faults(test_name, active):
     expected_signal = 9 if params["failure_mode"] == "hard_bounce" else 15
     copier_events = [event for event in active if event["role"] == "transactional_copier"]
     copier_starts = [event for event in copier_events if event["event"] == "start"]
-    broker_starts = [event for event in active if event["role"] == "kafka" and event["event"] == "start"]
-    broker_signals = [event for event in active if event["role"] == "kafka" and event["event"] == "signal"]
+    kafka_events = [event for event in active if event["role"] == "kafka"]
+    kafka_starts = [event for event in kafka_events if event["event"] == "start"]
+    kafka_signals = [event for event in kafka_events if event["event"] == "signal"]
+    process_roles = {}
+    for event in kafka_starts:
+        worker, roles = event["worker"], event.get("process_roles", [])
+        if roles not in (["broker"], ["controller"], ["broker", "controller"]):
+            return False
+        if process_roles.setdefault(worker, roles) != roles:
+            return False
+    brokers = {worker for worker, roles in process_roles.items() if "broker" in roles}
+    controllers = {worker for worker, roles in process_roles.items() if "controller" in roles}
+    combined = params["metadata_quorum"] == "COMBINED_KRAFT"
+    if len(brokers) != 3 or len(controllers) != 1 or bool(brokers & controllers) != combined:
+        return False
     num_partitions, _ = transaction_workload(test_name)
     workers = {event["worker"] for event in copier_starts}
     if (len(workers) != num_partitions or any(event.get("worker") not in workers for event in copier_events)
@@ -552,20 +577,23 @@ def verified_transaction_faults(test_name, active):
         if worker_restarts > 3:
             return False
         copy_intervals.append((active.index(stream[0]), active.index(stream[-1])))
+    # In combined KRaft the controller shares a process with one broker, so
+    # bouncing all three brokers also restarts the only controller.
+    bounced_brokers = brokers if params["bounce_target"] == "brokers" else set()
+    if ({event["worker"] for event in kafka_signals} != bounced_brokers
+            or not all(event["signal"] == expected_signal for event in kafka_signals)):
+        return False
+    for worker in process_roles:
+        expected = ["start", "signal", "start"] if worker in bounced_brokers else ["start"]
+        if [entry["event"] for entry in kafka_events if entry["worker"] == worker] != expected:
+            return False
     if params["bounce_target"] == "clients":
         # Upstream attempts three restarts per copier, skipping finished copiers.
-        return len(broker_starts) == 4 and not broker_signals and restarts >= 1
-    if (len(broker_starts) != 7 or len(broker_signals) != 3
-            or len({event["worker"] for event in broker_signals}) != 3
-            or not all(event["signal"] == expected_signal for event in broker_signals)
-            or restarts):
+        return restarts >= 1
+    if restarts:
         return False
-    for event in broker_signals:
-        if [entry["event"] for entry in active if entry.get("worker") == event["worker"]
-                and entry["role"] == "kafka"] != ["start", "signal", "start"]:
-            return False
     # At least one copier must be active at the first broker failure.
-    first_failure = active.index(broker_signals[0])
+    first_failure = active.index(kafka_signals[0])
     return any(start < first_failure < finish for start, finish in copy_intervals)
 
 
