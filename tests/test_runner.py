@@ -3,7 +3,11 @@
 import json
 from pathlib import Path
 import tempfile
+import tarfile
 import unittest
+import shutil
+
+from artifact_archive import archive_case
 
 from run_suite import (read_adapter_evidence, read_fault_evidence, read_java_transaction_protocols, read_transaction_outcomes,
                        verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery,
@@ -11,6 +15,26 @@ from run_suite import (read_adapter_evidence, read_fault_evidence, read_java_tra
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('zstd'), 'zstd is required for archive checks')
+    def test_archived_evidence_matches_uncompressed_and_detects_corruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            log = directory / 'ducktape' / 'run' / 'test_log.debug'
+            log.parent.mkdir(parents=True)
+            log.write_text('Attempting to start KafkaService concurrently on ducker@worker with command: kafka-server-start.sh\n'
+                           'ducker@worker: Running ssh command: kill -9 123\n')
+            copier = log.parent / 'transactional_message_copier.log'
+            copier.write_text('Received transactional response EndTxnResponseData(errorCode=0, x=1) '
+                              'for request EndTxnRequestData(committed=true)\n')
+            before = read_fault_evidence(directory), read_transaction_outcomes(directory)
+            archive_case(directory)
+            self.assertFalse(log.exists())
+            self.assertTrue((directory / 'ducktape.manifest.json').exists())
+            self.assertEqual(before, (read_fault_evidence(directory), read_transaction_outcomes(directory)))
+            (directory / 'ducktape.tar.zst').write_bytes(b'corrupt')
+            with self.assertRaises((RuntimeError, OSError, EOFError, tarfile.TarError)):
+                read_fault_evidence(directory)
+
     def test_consumer_bounces_require_six_lifetimes_per_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

@@ -16,7 +16,7 @@ The producer milestone adds `ReplicationTest.test_replication_with_broker_failur
 
 ### Run locally
 
-Requirements are Docker (running with access to the daemon), Git and Python 3.11 or newer. No host Java or Ducktape installation is needed. The runner downloads the pinned Kafka test suite if necessary and builds a Linux worker image from the released Kafka distribution and an exported revision of your aiokafka source checkout.
+Requirements are Docker (running with access to the daemon), Git, Zstandard's `zstd` CLI and Python 3.11 or newer. No host Java or Ducktape installation is needed. The runner downloads the pinned Kafka test suite if necessary and builds a Linux worker image from the released Kafka distribution and an exported revision of your aiokafka source checkout.
 
 ```bash
 python3 run_suite.py \
@@ -27,6 +27,8 @@ python3 run_suite.py \
 By default this runs all configured profiles. Group scenarios run with a Java producer and both consumer implementations, and replication and partition reassignment scenarios run with all four client combinations. Docker builds and the downloaded suite are cached. Repeat `--test` to select specific profiles. `--timeout` sets the per-case test deadline in seconds (default 600).
 
 On macOS, prefix the runner command with `caffeinate -i` to prevent idle system sleep for the duration of a run. Host suspension can interrupt Docker workloads and distort recovery timing. Per-case results record the maximum interval between resource samples to help identify such interruptions.
+
+After evidence collection, each case's Ducktape artifacts are compressed into `ducktape.tar.zst`. The runner verifies every archived file against its SHA-256 hash before removing the source copy. `ducktape.manifest.json` records the paths, sizes and hashes. The upstream report, case result, client event files and resource samples remain directly accessible. The evidence readers stream both archived and uncompressed Ducktape logs; other tools can restore an archive from its case directory with `zstd -dc ducktape.tar.zst | tar -xf -`. If compression or verification fails, the runner records the error and retains unverified source files.
 
 Run only the replication matrix:
 

@@ -11,9 +11,12 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import tarfile
 import tempfile
 import time
 import uuid
+
+from artifact_archive import archive_case, evidence_files
 
 ROOT = Path(__file__).resolve().parent
 WORK = ROOT / ".work"
@@ -316,10 +319,8 @@ def read_coordinator_discoveries(directory):
     """Native aiokafka coordinator discovery messages from retained service logs."""
     discoveries = {}
     pattern = re.compile(r"Discovered coordinator (\d+) for group (\S+)")
-    for file in sorted((directory / "ducktape").glob("**/verifiable_consumer.stdout")):
-        if any((directory / parent).is_symlink() for parent in file.relative_to(directory).parents):
-            continue
-        matches = pattern.findall(file.read_text(errors="replace"))
+    for file, stream in evidence_files(directory, "verifiable_consumer.stdout"):
+        matches = pattern.findall(stream.read())
         if matches:
             discoveries[file.parent.name] = [{"coordinator": int(node), "group": group} for node, group in matches]
     return discoveries
@@ -425,9 +426,7 @@ def verified_participation(test_name, evidence):
 
 def read_fault_evidence(directory):
     """Extract service starts and SSH signals from the original Ducktape log."""
-    logs = [file for file in (directory / "ducktape").glob("**/test_log.debug")
-            if not any((directory / parent).is_symlink()
-                       for parent in file.relative_to(directory).parents)]
+    logs = [stream.read().splitlines() for _, stream in evidence_files(directory, "test_log.debug")]
     if len(logs) != 1:
         return []
     consumer_start = re.compile(r"Running (?:VerifiableConsumer|ConsoleConsumer)-\S+ node \d+ on (\S+)")
@@ -444,7 +443,7 @@ def read_fault_evidence(directory):
     copier_workers = {}
     kafka_roles = []
     teardown = False
-    for line in logs[0].read_text(errors="replace").splitlines():
+    for line in logs[0]:
         if " - runner_client - " in line and "Tearing down..." in line:
             teardown = True
         # KafkaService logs the generated properties before each process start.
@@ -615,11 +614,9 @@ def verified_console_delivery(test_name, evidence, events):
 def read_transaction_delivery(directory):
     """Count the actual numeric output of both upstream console processes."""
     counts = {}
-    for file in sorted((directory / "ducktape").glob("**/console_consumer.stdout")):
-        if any((directory / parent).is_symlink() for parent in file.relative_to(directory).parents):
-            continue
+    for file, stream in evidence_files(directory, "console_consumer.stdout"):
         count = 0
-        for line in file.read_text(errors="replace").splitlines():
+        for line in stream:
             try:
                 int(line.strip())
             except ValueError:
@@ -635,13 +632,10 @@ def read_transaction_delivery(directory):
 def read_transaction_outcomes(directory):
     outcomes = {"committed": 0, "aborted": 0}
     pattern = re.compile(r"Received transactional response EndTxnResponseData\([^)]*errorCode=0,.*?\).*?for request EndTxnRequestData\([^)]*committed=(true|false)\)")
-    for file in (directory / "ducktape").glob("**/transactional_message_copier.log"):
-        if any((directory / parent).is_symlink() for parent in file.relative_to(directory).parents):
-            continue
-        with file.open(errors="replace") as log:
-            for line in log:
-                if match := pattern.search(line):
-                    outcomes["committed" if match[1] == "true" else "aborted"] += 1
+    for _, stream in evidence_files(directory, "transactional_message_copier.log"):
+        for line in stream:
+            if match := pattern.search(line):
+                outcomes["committed" if match[1] == "true" else "aborted"] += 1
     return outcomes
 
 
@@ -650,14 +644,11 @@ def read_java_transaction_protocols(directory):
     protocols = {}
     pattern = re.compile(r"Begin adding offsets .* to transaction( with transaction protocol V2)? "
                          r"\(org\.apache\.kafka\.clients\.producer\.internals\.TransactionManager\)")
-    for file in (directory / "ducktape").glob("**/transactional_message_copier.log"):
-        if any((directory / parent).is_symlink() for parent in file.relative_to(directory).parents):
-            continue
+    for file, stream in evidence_files(directory, "transactional_message_copier.log"):
         counts = protocols.setdefault(file.parent.name, {"v1": 0, "v2": 0})
-        with file.open(errors="replace") as log:
-            for line in log:
-                if match := pattern.search(line):
-                    counts["v2" if match[1] else "v1"] += 1
+        for line in stream:
+            if match := pattern.search(line):
+                counts["v2" if match[1] else "v1"] += 1
     return protocols
 
 
@@ -955,7 +946,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             for role, client in (("producer", producer), ("consumer", consumer)):
                 if client == "aiokafka":
                     evidence[role] = read_adapter_evidence(directory, role)
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError) as exc:
             (directory / "evidence-error.txt").write_text(f"{exc}\n")
             if status == "passed":
                 status = "inconclusive"
@@ -987,6 +978,13 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             if transactional_copier == "java":
                 result["java_transaction_protocols"] = transaction_protocols
         write_json(directory / "result.json", result)
+        try:
+            result["artifact_archive"] = archive_case(directory)
+        except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            result["artifact_archive"] = f"error: {exc}"
+            if result["status"] == "passed":
+                result["status"] = "inconclusive"
+        write_json(directory / "result.json", result)
         print(json.dumps({key: value for key, value in result.items() if key != "fault_evidence"}), flush=True)
     return result
 
@@ -1009,6 +1007,8 @@ def main():
                         help="diagnostic session timeout for aiokafka VerifiableConsumer; upstream explicit settings take precedence")
     parser.add_argument("--timeout", type=int, default=600, help="per-case timeout in seconds")
     args = parser.parse_args()
+    if not shutil.which("zstd"):
+        parser.error("zstd is required to archive test artifacts")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     tests = TESTS if not args.test or "all" in args.test else dict.fromkeys(args.test)
@@ -1037,6 +1037,7 @@ def main():
         "aiokafka_session_timeout_ms": args.aiokafka_session_timeout_ms,
         "transactional_copier": args.transactional_copier,
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "artifact_archive_sha256": hashlib.sha256((ROOT / "artifact_archive.py").read_bytes()).hexdigest(),
         "adapter_sha256": {str(file.relative_to(ROOT / "adapters")): hashlib.sha256(file.read_bytes()).hexdigest()
                            for file in sorted((ROOT / "adapters").rglob("*.py"))},
         "docker_info": docker.output("info", "--format", "{{json .MemTotal}} {{json .NCPU}} {{json .Architecture}}"),
