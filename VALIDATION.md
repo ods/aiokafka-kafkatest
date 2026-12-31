@@ -437,3 +437,27 @@ All 96 combinations subsequently passed with the corrected setup: 24 Java refere
 All 48 broker-bounce cases restarted three brokers. In all 24 ordered cases and 23 of the 24 multi-partition cases, copying was active at the first shutdown and completed before the second. In the remaining multi-partition case one copier was still active at the second shutdown. All 24 ordered copier-bounce cases recorded three copier restarts. The 24 multi-partition copier-bounce cases recorded four to six restarts across their two copiers, as upstream skips restarts after a copier finishes.
 
 Peak sampled container memory was 2,651.2 MiB, the longest resource-sampling gap was 4.44 seconds, and no cleanup errors were reported. Per-case duration ranged from 218.66 to 334.89 seconds. Results are retained in `results/20261230T180341Z-451f7d/`, `results/20261230T181356Z-284e7c/`, `results/20261230T181827Z-d8108a/`, `results/20261230T200204Z-94a681/`, `results/20261230T215005Z-b08eb7/` and `results/20261230T233953Z-7bb874/`. The first directory also retains the inconclusive v2 attempt before the controller fix. The 274 configured combinations have all been executed, with 270 passing at least once and the four previously documented milestone 4 combinations still unresolved.
+
+### Combined-KRaft transaction profiles
+
+The sixth transaction step configures the 32 classic-group combined-KRaft parameterizations of `TransactionsTest.test_transactions`. The upstream scenario requests nine workers and sets `controller_num_nodes_override=1` for the three-broker Kafka service. With combined KRaft, one broker also hosts the only KRaft controller, and the other two brokers have only the broker role. Restarting all three brokers therefore removes the controller during one of the outages. The input/output partition counts, record volumes, clean and hard broker/copier bounces, group-metadata and transaction-v2 parameters, and upstream assertions are identical to the corresponding isolated-KRaft scenarios.
+
+The runner records the `process.roles` property logged by the upstream Kafka service for each actual process start. It requires three broker workers and one controller role, co-located with a broker for combined KRaft and isolated for isolated KRaft. Every restarted worker must retain its roles. Broker-bounce scenarios require exactly one signal and restart on each broker and copying to be active during the first outage. Copier-bounce scenarios require at least one actual copier restart and no Kafka process restarts. The existing per-copier transaction, protocol and delivery evidence remains required.
+
+| Group-metadata API | Transaction protocol | Cases | Configured combinations |
+| --- | --- | ---: | ---: |
+| Disabled | v1 | 8 | 64 |
+| Enabled | v1 | 8 | 32 |
+| Disabled | v2 | 8 | 32 |
+| Enabled | v2 | 8 | 32 |
+| Total | | 32 | 160 |
+
+The v1 group-ID-based cases allow the aiokafka copier, while group-metadata and v2 cases retain the Java copier under the same capability rules as the isolated-KRaft profiles. Of the 256 matrix entries for the 32 cases, 160 are configured, 64 are unsupported and 32 need review.
+
+Pre-execution checks passed:
+
+- Reclassified the retained, CLI-verified Kafka 4.1.1 collection from `results/20261230T104324Z-inventory-fc9d67/`. All 93 runner profiles match distinct upstream cases exactly. The full inventory remains 1,028 cases and 3,564 matrix combinations, of which 434 have configured runner paths.
+- All 24 local unit tests passed, including correct topology recognition for broker and copier bounces, rejection of a combined-controller restart with different roles or a missing signal, and existing client selection and transaction evidence checks.
+- Re-extracted fault evidence from all 167 retained passing transaction executions (including repeated references). All passed the updated topology and fault checks.
+
+The planned execution batch consists of 32 Java references followed by 128 combinations involving aiokafka. No new system test scenarios have been run. The previously recorded outcomes remain 270 of 274 executed combinations passed at least once, with four unresolved reliability combinations. The 160 new combinations are pending real-broker validation.

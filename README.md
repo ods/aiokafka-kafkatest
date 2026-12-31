@@ -164,9 +164,19 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
   --producer java --consumer java --transactional-copier java
 ```
 
-Use `--transactional-copier both` to include the aiokafka copier wherever its contract is supported. An explicit aiokafka copier selection for a new profile is rejected before setup. The runner verifies the actual group-metadata option at each copier start and the transaction protocol used to stage offsets from each Java copier's log, in addition to the existing delivery and fault checks. The group-metadata variants still use manual assignment. All 96 new combinations passed against real brokers. See [VALIDATION.md](VALIDATION.md) for results and coverage limits.
+Use `--transactional-copier both` to include the aiokafka copier wherever its contract is supported. An explicit aiokafka copier selection for a group-metadata or v2 profile is rejected before setup. The runner verifies the actual group-metadata option at each copier start and the transaction protocol used to stage offsets from each Java copier's log, in addition to the existing delivery and fault checks. The group-metadata variants still use manual assignment. All 96 isolated-KRaft combinations for these 24 additional profiles passed against real brokers. See [VALIDATION.md](VALIDATION.md) for results and coverage limits.
 
 For isolated KRaft, the driver bridge forwards the requested transaction version to the isolated controller before its storage is formatted. This corrects the upstream service setup for transaction-v2 scenarios. See [VALIDATION.md](VALIDATION.md) for the observed protocol evidence.
+
+Append `-combined-kraft` to any of the 32 classic-group transaction profile names to select the corresponding upstream combined-KRaft case. These cases use three brokers, including one that also hosts the sole controller. The runner checks the actual `process.roles` setting at each Kafka start and confirms that every broker, including the combined controller, restarts in broker-bounce cases. Copier-bounce cases require an actual copier restart while the three Kafka processes remain running. For example:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka \
+  --test transactions-multipartition-broker-hard-bounce-v2-combined-kraft \
+  --producer java --consumer java --transactional-copier java
+```
+
+The 32 combined-KRaft profiles support 160 configured combinations, including 32 Java references and 128 with aiokafka substitutions. The eight group-ID transaction-v1 cases support all eight client combinations each. The 24 group-metadata or v2 cases support four combinations each with the Java copier. Real-broker validation of these combined-KRaft profiles is pending.
 
 ## Full-suite inventory
 
@@ -193,7 +203,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 274 entries across 61 profiles, including eight combinations for each of the original eight transaction profiles and four combinations for each of the 24 additional transaction parameterizations. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 434 entries across 93 profiles, including 320 entries for 64 classic-group transaction cases in both KRaft topologies. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 
