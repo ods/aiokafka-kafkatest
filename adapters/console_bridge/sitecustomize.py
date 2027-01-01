@@ -7,6 +7,8 @@ console executable and its JVM-specific process lookup on this driver.
 
 import os
 import signal
+import json
+from pathlib import Path
 
 from ducktape.cluster.remoteaccount import RemoteAccount
 from kafkatest.services.console_consumer import ConsoleConsumer
@@ -17,12 +19,29 @@ original_start_cmd = ConsoleConsumer.start_cmd
 original_java_pids = RemoteAccount.java_pids
 original_kill = RemoteAccount.kill_java_processes
 original_kafka_init = KafkaService.__init__
+original_kafka_start = KafkaService.start
 
 
 def kafka_init(self, *args, **kwargs):
     original_kafka_init(self, *args, **kwargs)
     if self.use_transactions_v2 and self.controller_quorum is not self:
         self.controller_quorum.use_transactions_v2 = True
+
+
+def mixed_version_kafka_start(self, *args, **kwargs):
+    result = original_kafka_start(self, *args, **kwargs)
+    # Observe the topics after the upstream service creates them, before seeding.
+    topics = ("input-topic", "output-topic", "__transaction_state")
+    if self.topics and set(self.topics) == set(topics):
+        evidence = {"descriptions": {}}
+        try:
+            for topic in topics:
+                evidence["descriptions"][topic] = self.describe_topic(topic)
+        except Exception as exc:
+            # Evidence collection must leave the upstream workload and assertions runnable.
+            evidence["error"] = str(exc)
+        Path("/results/mixed-version-topics.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    return result
 
 
 def start_cmd(self, node):
@@ -62,3 +81,6 @@ if os.environ.get("AIOKAFKA_TRANSACTIONAL_COPIER") == "aiokafka":
 
 if os.environ.get("KAFKATEST_FIX_ISOLATED_TRANSACTION_VERSION") == "1":
     KafkaService.__init__ = kafka_init
+
+if os.environ.get("KAFKATEST_OBSERVE_MIXED_VERSION_TOPICS") == "1":
+    KafkaService.start = mixed_version_kafka_start

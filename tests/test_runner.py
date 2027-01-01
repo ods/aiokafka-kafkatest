@@ -11,12 +11,64 @@ from artifact_archive import archive_case
 
 from run_suite import (read_adapter_evidence, read_fault_evidence, read_group_mode_delivery, read_java_consumer_group_protocols,
                        read_java_group_mode_membership, verified_group_mode_delivery, verified_java_group_mode_membership,
+                       read_mixed_version_evidence, verified_mixed_version_evidence,
                        read_java_transaction_protocols, read_transaction_outcomes,
                        verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery,
                        verified_java_consumer_group_protocols, verified_java_transaction_protocol, verified_transactional_copier)
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
+    def test_mixed_version_transactions_require_actual_versions_and_placement(self):
+        profile = "mixed-version-transactions-3.3.2"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            run = directory / "ducktape" / "run"
+            run.mkdir(parents=True)
+            lines = []
+            for index in range(4):
+                worker = f"worker-{index}"
+                role = "controller" if index == 0 else "broker"
+                installation = "dev" if index == 1 else "3.3.2"
+                version = "4.1.1" if index == 1 else "3.3.2"
+                node_id = 3001 if index == 0 else index
+                lines.extend([f"node.id={node_id}", f"process.roles={role}",
+                              f"Attempting to start KafkaService concurrently on ducker@{worker} with command: "
+                              f"/opt/kafka-{installation}/bin/kafka-server-start.sh /mnt/kafka/kafka.properties"])
+                server = run / worker / "server-start-stdout-stderr.log"
+                server.parent.mkdir()
+                server.write_text(f"INFO Kafka version: {version} (org.apache.kafka.common.utils.AppInfoParser)\n")
+            lines += ["Running VerifiableProducer-0-123 node 1 on seed",
+                      "Running TransactionalMessageCopier-0-123 node 1 on copier",
+                      "ducker@copier: Running ssh command: java --transactional-id copier-0 "
+                      "--consumer-group transactions-test-consumer-group --input-partition 0 --use-group-metadata",
+                      "Running ConsoleConsumer-0-123 node 1 on concurrent",
+                      "copier-0 : Finished message copy", "Running ConsoleConsumer-0-456 node 1 on verifying"]
+            (run / "test_log.debug").write_text("\n".join(lines))
+            copier = run / "copier" / "transactional_message_copier.log"
+            copier.parent.mkdir()
+            copier.write_text("Discovered transaction coordinator worker-3:9092 (id: 3 rack: null isFenced: false)\n")
+            descriptions = {topic: f"Topic: {topic}\tPartition: 0\tLeader: 1\tReplicas: 1,2,3\tIsr: 1,2,3\n"
+                            for topic in ("input-topic", "output-topic")}
+            descriptions["__transaction_state"] = "\n".join(
+                f"Topic: __transaction_state\tPartition: {part}\tLeader: 3\tReplicas: 3,2,1\tIsr: 3,2,1" for part in range(50))
+            (directory / "mixed-version-topics.json").write_text(json.dumps({"descriptions": descriptions}))
+            faults = read_fault_evidence(directory)
+            evidence = read_mixed_version_evidence(directory)
+            delivery = {"concurrent": 1000, "verifying": 1000}
+            self.assertTrue(verified_faults(profile, faults))
+            self.assertTrue(verified_transaction_delivery(profile, {}, delivery))
+            self.assertTrue(verified_mixed_version_evidence(profile, evidence, faults, delivery, {}))
+            evidence["broker_versions"]["worker-2"] = ["4.1.1"]
+            self.assertFalse(verified_mixed_version_evidence(profile, evidence, faults, delivery, {}))
+            evidence["broker_versions"]["worker-2"] = ["3.3.2"]
+            evidence["transaction_coordinators"]["copier"] = [{"worker": "worker-1", "node_id": 1}]
+            self.assertFalse(verified_mixed_version_evidence(profile, evidence, faults, delivery, {}))
+            evidence["transaction_coordinators"]["copier"] = [{"worker": "worker-3", "node_id": 3}]
+            evidence["topic_snapshot"]["descriptions"]["__transaction_state"] = descriptions["__transaction_state"].rsplit("\n", 1)[0]
+            self.assertFalse(verified_mixed_version_evidence(profile, evidence, faults, delivery, {}))
+            faults.append({"role": "kafka", "event": "signal", "worker": "worker-3", "signal": 9, "teardown": False})
+            self.assertFalse(verified_faults(profile, faults))
+
     @unittest.skipUnless(shutil.which('zstd'), 'zstd is required for archive checks')
     def test_archived_evidence_matches_uncompressed_and_detects_corruption(self):
         with tempfile.TemporaryDirectory() as tmp:

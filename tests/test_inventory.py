@@ -147,6 +147,21 @@ class InventoryTest(unittest.TestCase):
                 if entry["readiness"] == "runner_configured":
                     self.assertEqual("java", entry["clients"]["transactional_copier"])
 
+    def test_mixed_version_transactions_keep_java_copier(self):
+        profiles = [alias for alias in TESTS if alias.startswith("mixed-version-transactions-")]
+        self.assertEqual(8, len(profiles))
+        data = inventory(*(upstream_case(alias) for alias in profiles))
+        self.assertEqual({"runner_configured": 32, "unsupported": 32}, data["summary"]["matrix_readiness"])
+        for case in data["cases"]:
+            self.assertEqual(8, case["workers"])
+            self.assertTrue(case["broker_requirements"]["requires_historical_distributions"])
+            self.assertEqual(["java"], copier_choices(case["runner_test"], "both"))
+            with self.assertRaises(ValueError):
+                copier_choices(case["runner_test"], "aiokafka")
+            for entry in case["matrix"]:
+                if entry["readiness"] == "runner_configured":
+                    self.assertEqual("java", entry["clients"]["transactional_copier"])
+
     def test_historical_java_client_cannot_be_substituted(self):
         params = {"producer_version": "4.1.1-SNAPSHOT", "consumer_version": "2.1.1"}
         case = collected("core/compatibility_test_new_broker_test.py::ClientCompatibilityTestNewBroker.test_compatibility", params)

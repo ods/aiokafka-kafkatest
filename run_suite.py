@@ -19,6 +19,7 @@ import uuid
 from collections import Counter
 
 from artifact_archive import archive_case, evidence_files
+from historical_kafka import HISTORICAL_VERSIONS, build_historical_image
 
 ROOT = Path(__file__).resolve().parent
 WORK = ROOT / ".work"
@@ -27,6 +28,7 @@ BROKER_IMAGE = "apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2
 GROUP_MODE_TRANSACTION_FILE = "core/group_mode_transactions_test.py"
 GROUP_MODE_TRANSACTION = GROUP_MODE_TRANSACTION_FILE + "::GroupModeTransactionsTest.test_transactions"
 GROUP_MODE_SOURCE_SHA256 = "3e92e442b24b5fac1e3d4112a5c4510d55f619740994c7ddf45ce152e35107b1"
+MIXED_VERSION_TRANSACTION = "core/transactions_mixed_versions_test.py::TransactionsMixedVersionsTest.test_transactions_mixed_versions"
 TESTS = {
     "smoke": (
         "client/pluggable_test.py::PluggableConsumerTest.test_start_stop",
@@ -138,13 +140,24 @@ for name, target, mode in (
         {"metadata_quorum": "ISOLATED_KRAFT", "bounce_target": target, "failure_mode": mode},
     )
 
+for version in HISTORICAL_VERSIONS:
+    TESTS[f"mixed-version-transactions-{version}"] = (
+        MIXED_VERSION_TRANSACTION, 8,
+        {"metadata_quorum": "ISOLATED_KRAFT", "old_kafka_version": version, "group_protocol": None},
+    )
+
+
+def is_mixed_version_transaction(test_name):
+    return TESTS[test_name][0] == MIXED_VERSION_TRANSACTION
+
 
 def is_group_mode_transaction(test_name):
     return TESTS[test_name][0] == GROUP_MODE_TRANSACTION
 
 
 def is_transaction(test_name):
-    return is_group_mode_transaction(test_name) or TESTS[test_name][0] == TESTS["transactions-ordered-broker-bounce"][0]
+    return (is_group_mode_transaction(test_name) or is_mixed_version_transaction(test_name)
+            or TESTS[test_name][0] == TESTS["transactions-ordered-broker-bounce"][0])
 
 
 def supports_aiokafka_consumer(test_name):
@@ -163,7 +176,7 @@ def supports_aiokafka_copier(test_name):
     params = TESTS[test_name][2]
     # The upstream group_protocol parameter applies to the verifying consumers.
     # The copier always uses assigned partitions in this test method.
-    return (is_transaction(test_name) and not is_group_mode_transaction(test_name)
+    return (is_transaction(test_name) and not is_group_mode_transaction(test_name) and not is_mixed_version_transaction(test_name)
             and not (params["use_group_metadata"] or params["use_transactions_v2"]))
 
 
@@ -181,6 +194,8 @@ def transaction_workload(test_name):
     """Return the number of input partitions and seeded records."""
     if is_group_mode_transaction(test_name):
         return (9, 100000)
+    if is_mixed_version_transaction(test_name):
+        return (1, 1000)
     return (1, 33333) if TESTS[test_name][2]["check_order"] else (2, 100000)
 
 
@@ -525,6 +540,7 @@ def read_fault_evidence(directory):
     copier_starts = {}
     copier_workers = {}
     kafka_roles = []
+    kafka_node_id = None
     teardown = False
     for line in logs[0]:
         if " - runner_client - " in line and "Tearing down..." in line:
@@ -532,6 +548,8 @@ def read_fault_evidence(directory):
         # KafkaService logs the generated properties before each process start.
         if line.startswith("process.roles="):
             kafka_roles = sorted(line.split("=", 1)[1].split(","))
+        if match := re.fullmatch(r"node.id=(\d+)", line):
+            kafka_node_id = int(match[1])
         for pattern, role in ((consumer_start, "consumer"), (producer_start, "producer"),
                               (kafka_start, "kafka"), (copier_start, "transactional_copier")):
             if match := pattern.search(line):
@@ -543,7 +561,12 @@ def read_fault_evidence(directory):
                     copier_starts[worker] = event
                 if role == "kafka":
                     event["process_roles"] = kafka_roles
+                    if kafka_node_id is not None:
+                        event["node_id"] = kafka_node_id
+                    if install := re.search(r"/opt/kafka-(dev|\d+\.\d+\.\d+)/bin/kafka-server-start\.sh", line):
+                        event["kafka_install"] = install[1]
                     kafka_roles = []
+                    kafka_node_id = None
         if match := copier_command.search(line):
             worker, transactional_id, partition = match.groups()
             if worker in copier_starts:
@@ -611,7 +634,8 @@ def verified_faults(test_name, events):
 
 def verified_transaction_faults(test_name, active):
     params = TESTS[test_name][2]
-    expected_signal = 9 if params["failure_mode"] == "hard_bounce" else 15
+    expected_signal = 9 if params.get("failure_mode") == "hard_bounce" else 15
+    mixed = is_mixed_version_transaction(test_name)
     copier_events = [event for event in active if event["role"] == "transactional_copier"]
     copier_starts = [event for event in copier_events if event["event"] == "start"]
     kafka_events = [event for event in active if event["role"] == "kafka"]
@@ -651,7 +675,7 @@ def verified_transaction_faults(test_name, active):
         if partition != (-1 if group_mode else int(transactional_id.split("-")[1])):
             return False
         if any(event.get("transactional_id") != transactional_id or event.get("input_partition") != partition
-               or event.get("use_group_metadata", False) != params.get("use_group_metadata", group_mode)
+               or event.get("use_group_metadata", False) != params.get("use_group_metadata", group_mode or mixed)
                or event.get("group_mode", False) != group_mode
                for event in starts):
             return False
@@ -668,7 +692,7 @@ def verified_transaction_faults(test_name, active):
         copy_intervals.append((active.index(stream[0]), active.index(stream[-1])))
     # In combined KRaft the controller shares a process with one broker, so
     # bouncing all three brokers also restarts the only controller.
-    bounced_brokers = brokers if params["bounce_target"] == "brokers" else set()
+    bounced_brokers = brokers if params.get("bounce_target") == "brokers" else set()
     if ({event["worker"] for event in kafka_signals} != bounced_brokers
             or not all(event["signal"] == expected_signal for event in kafka_signals)):
         return False
@@ -676,6 +700,12 @@ def verified_transaction_faults(test_name, active):
         expected = ["start", "signal", "start"] if worker in bounced_brokers else ["start"]
         if [entry["event"] for entry in kafka_events if entry["worker"] == worker] != expected:
             return False
+    if mixed:
+        producer_starts = [i for i, event in enumerate(active) if event["role"] == "producer" and event["event"] == "start"]
+        consumer_starts = [i for i, event in enumerate(active) if event["role"] == "consumer" and event["event"] == "start"]
+        start, finish = copy_intervals[0]
+        return (not restarts and len(producer_starts) == 1 and len(consumer_starts) == 2
+                and producer_starts[0] < start < consumer_starts[0] < consumer_starts[1] and finish < consumer_starts[1])
     if params["bounce_target"] == "clients":
         # Upstream attempts three restarts per copier, skipping finished copiers.
         return restarts >= 1
@@ -745,6 +775,74 @@ def verified_group_mode_delivery(test_name, delivery, evidence, events):
         producer = evidence["producer"]
         return not producer["send_errors"] and producer["records_acked_by_partition"] == counts[0]
     return True
+
+
+def read_mixed_version_evidence(directory):
+    versions = {}
+    version_line = re.compile(r"Kafka version: (\d+\.\d+\.\d+) \(org\.apache\.kafka\.common\.utils\.AppInfoParser\)")
+    for file, stream in evidence_files(directory, "server-start-stdout-stderr.log"):
+        observed = {match[1] for line in stream if (match := version_line.search(line))}
+        versions[file.parent.name] = sorted(observed)
+    coordinators = {}
+    coordinator_line = re.compile(r"Discovered transaction coordinator ([^:\s]+):\d+ \(id: (\d+)\b")
+    for file, stream in evidence_files(directory, "transactional_message_copier.log"):
+        observed = {(match[1], int(match[2])) for line in stream if (match := coordinator_line.search(line))}
+        coordinators[file.parent.name] = [{"worker": worker, "node_id": node_id} for worker, node_id in sorted(observed)]
+    topic_file = directory / "mixed-version-topics.json"
+    topics = json.loads(topic_file.read_text()) if topic_file.exists() else {}
+    return {"broker_versions": versions, "topic_snapshot": topics, "transaction_coordinators": coordinators}
+
+
+def verified_mixed_version_evidence(test_name, topology, events, delivery, evidence):
+    old = TESTS[test_name][2]["old_kafka_version"]
+    active = [event for event in events if not event["teardown"]]
+    starts = [event for event in active if event["role"] == "kafka" and event["event"] == "start"]
+    versions = topology["broker_versions"]
+    if len(starts) != 4 or {event["worker"] for event in starts} != versions.keys():
+        return False
+    brokers = {}
+    for event in starts:
+        node_id = event.get("node_id")
+        if event.get("process_roles") == ["broker"]:
+            if node_id in brokers or node_id not in (1, 2, 3):
+                return False
+            brokers[node_id] = event["worker"]
+        elif event.get("process_roles") != ["controller"]:
+            return False
+        current = event.get("process_roles") == ["broker"] and node_id == 1
+        if (event.get("kafka_install") != ("dev" if current else old)
+                or versions[event["worker"]] != (["4.1.1"] if current else [old])):
+            return False
+    if set(brokers) != {1, 2, 3}:
+        return False
+
+    snapshot = topology["topic_snapshot"]
+    expected = {"input-topic": (1, [1, 2, 3]), "output-topic": (1, [1, 2, 3]),
+                "__transaction_state": (50, [3, 2, 1])}
+    descriptions = snapshot.get("descriptions", {})
+    if snapshot.get("error") or descriptions.keys() != expected.keys():
+        return False
+    partition_line = re.compile(r"Topic:\s+(\S+)\s+Partition:\s+(\d+)\s+Leader:\s+(\d+)\s+Replicas:\s+([\d,]+)\s+Isr:\s+([\d,]+)")
+    for topic, (count, replicas) in expected.items():
+        partitions = {}
+        for line in descriptions[topic].splitlines():
+            if match := partition_line.search(line):
+                observed_topic, part, leader, assigned, isr = match.groups()
+                partition = int(part)
+                if (observed_topic != topic or partition in partitions or int(leader) != replicas[0]
+                        or list(map(int, assigned.split(","))) != replicas or set(map(int, isr.split(","))) != set(replicas)):
+                    return False
+                partitions[partition] = True
+        if set(partitions) != set(range(count)):
+            return False
+
+    copiers = {event["worker"] for event in active if event["role"] == "transactional_copier" and event["event"] == "start"}
+    coordinators = topology["transaction_coordinators"]
+    consumers = {event["worker"] for event in active if event["role"] == "consumer" and event["event"] == "start"}
+    return (len(copiers) == 1 and copiers == coordinators.keys()
+            and all(entries == [{"worker": brokers[3], "node_id": 3}] for entries in coordinators.values())
+            and len(consumers) == 2 and consumers == delivery.keys()
+            and ("producer" not in evidence or not evidence["producer"]["send_errors"]))
 
 
 def read_transaction_outcomes(directory):
@@ -1040,6 +1138,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
     directory = result_root / case_name
     directory.mkdir()
     group_mode = is_group_mode_transaction(test_name)
+    mixed_version = is_mixed_version_transaction(test_name)
     source_mount = []
     upstream_test_patch = None
     if group_mode:
@@ -1083,6 +1182,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                               "--env", f"AIOKAFKA_CONSOLE_CLIENT={consumer}",
                               "--env", f"AIOKAFKA_TRANSACTIONAL_COPIER={transactional_copier}",
                               "--env", "KAFKATEST_FIX_ISOLATED_TRANSACTION_VERSION=1"]
+        if mixed_version:
+            console_bridge += ["--env", "KAFKATEST_OBSERVE_MIXED_VERSION_TOPICS=1"]
         docker.checked("run", "-d", "--init", "--network", network, "--name", driver, *console_bridge,
                        "--mount", f"type=bind,src={ROOT / 'adapters'},dst=/adapters,readonly",
                        "--memory", "800m", "--memory-swap", "800m",
@@ -1152,6 +1253,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         java_consumer_group_protocols = {}
         group_mode_delivery = {}
         java_group_mode_membership = {}
+        mixed_version_evidence = {}
         try:
             upstream = read_upstream_result(directory, test_path, parameters)
             fault_evidence = read_fault_evidence(directory)
@@ -1162,6 +1264,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                     java_group_mode_membership = read_java_group_mode_membership(directory)
                 else:
                     transaction_delivery = read_transaction_delivery(directory)
+                if mixed_version:
+                    mixed_version_evidence = read_mixed_version_evidence(directory)
                 if parameters.get("group_protocol") == "consumer":
                     java_consumer_group_protocols = read_java_consumer_group_protocols(directory)
                 if transactional_copier == "aiokafka":
@@ -1187,6 +1291,9 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             elif group_mode and not (verified_group_mode_delivery(test_name, group_mode_delivery, evidence, fault_evidence)
                                      and verified_java_group_mode_membership(test_name, java_group_mode_membership,
                                                                             transaction_protocols, fault_evidence)):
+                status = "inconclusive"
+            elif mixed_version and not verified_mixed_version_evidence(test_name, mixed_version_evidence, fault_evidence,
+                                                                      transaction_delivery, evidence):
                 status = "inconclusive"
             elif not (verified_participation(test_name, evidence) and verified_faults(test_name, fault_evidence)
                       and verified_console_delivery(test_name, evidence, fault_evidence)
@@ -1218,6 +1325,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                 result["upstream_test_patch"] = upstream_test_patch
                 result["group_mode_partition_delivery"] = group_mode_delivery
                 result["java_group_mode_membership"] = java_group_mode_membership
+            if mixed_version:
+                result["mixed_version_evidence"] = mixed_version_evidence
         write_json(directory / "result.json", result)
         try:
             result["artifact_archive"] = archive_case(directory)
@@ -1276,19 +1385,32 @@ def main():
     result_root.mkdir(parents=True)
     docker = Docker()
     image = build_image(docker, args, client_ref, result_root)
-    write_json(result_root / "inputs.json", {
+    inputs = {
         "kafka_suite_revision": suite_ref, "kafka_broker_image": args.broker_image,
         "aiokafka_revision": client_ref, "worker_image_id": docker.output("image", "inspect", "--format", "{{.Id}}", image),
         "aiokafka_session_timeout_ms": args.aiokafka_session_timeout_ms,
         "transactional_copier": args.transactional_copier,
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "artifact_archive_sha256": hashlib.sha256((ROOT / "artifact_archive.py").read_bytes()).hexdigest(),
+        "historical_kafka_sha256": hashlib.sha256((ROOT / "historical_kafka.py").read_bytes()).hexdigest(),
+        "historical_dockerfile_sha256": hashlib.sha256((ROOT / "docker/Historical.Dockerfile").read_bytes()).hexdigest(),
+        "historical_distributions": {},
         "adapter_sha256": {str(file.relative_to(ROOT / "adapters")): hashlib.sha256(file.read_bytes()).hexdigest()
                            for file in sorted((ROOT / "adapters").rglob("*.py"))},
         "docker_info": docker.output("info", "--format", "{{json .MemTotal}} {{json .NCPU}} {{json .Architecture}}"),
-    })
+    }
+    write_json(result_root / "inputs.json", inputs)
     summary = []
+    historical_images = {}
     for test in tests:
+        case_image = image
+        if is_mixed_version_transaction(test):
+            version = TESTS[test][2]["old_kafka_version"]
+            if version not in historical_images:
+                historical_images[version], inputs["historical_distributions"][version] = build_historical_image(
+                    docker, image, WORK / "historical-kafka", version, ROOT / "docker/Historical.Dockerfile", result_root)
+                write_json(result_root / "inputs.json", inputs)
+            case_image = historical_images[version]
         producer_selection = args.producer or ("both" if is_replication(test) or is_console(test) else "java")
         producers = ["java", "aiokafka"] if producer_selection == "both" else [producer_selection]
         if TEST_CLIENT_COUNTS[test][0] == 0:
@@ -1296,7 +1418,7 @@ def main():
         for producer in producers:
             for consumer in consumers_by_test[test]:
                 for copier in copiers_by_test[test]:
-                    summary.append(run_case(docker, image, suite, test, producer, consumer, result_root, args.timeout,
+                    summary.append(run_case(docker, case_image, suite, test, producer, consumer, result_root, args.timeout,
                                             args.aiokafka_session_timeout_ms, transactional_copier=copier))
                     write_json(result_root / "summary.json", summary)
     return 0 if all(case["status"] == "passed" and not case["cleanup_errors"] for case in summary) else 1
