@@ -190,7 +190,7 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
 
 With `--consumer both`, the runner includes the aiokafka verifying consumers in supported profiles and selects Java for the KIP-848 profiles. An explicit `--consumer aiokafka` selection covering any KIP-848 profile is rejected before setup. A passing KIP-848 result requires the effective Java consumer configuration and a stable positive-epoch membership transition for each actual verifying consumer. The existing upstream delivery assertions, copier checks and fault evidence still apply.
 
-There are 64 new KIP-848 profiles with 160 supported combinations, including 64 Java references, 64 aiokafka seed-producer-only combinations, and 32 aiokafka transactional-copier combinations. The latter exercise transactional copying observed by consumers using the newer protocol. Validation of the new matrix is pending. See [VALIDATION.md](VALIDATION.md) for the full selection and expected coverage.
+The 64 KIP-848 profiles have 160 supported combinations, including 64 Java references, 64 aiokafka seed-producer-only combinations, and 32 aiokafka transactional-copier combinations. All 160 passed against real brokers. The latter exercise transactional copying observed by consumers using the newer protocol. See [VALIDATION.md](VALIDATION.md) for results and fault timing.
 
 ## Full-suite inventory
 
