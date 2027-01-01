@@ -581,7 +581,7 @@ Results are retained in `results/20270101T051415Z-b73fe9/`, `results/20270101T05
 
 ### Transaction step 8 – group-mode copying
 
-**Implementation complete. Real-broker execution pending.**
+**All 16 configured combinations passed against real brokers, including one successful retry.**
 
 The next four upstream cases are `core/group_mode_transactions_test.py::GroupModeTransactionsTest.test_transactions`. The retained Ducktape collection confirms the exact combinations of `failure_mode=clean_bounce|hard_bounce` and `bounce_target=brokers|clients` with `metadata_quorum=ISOLATED_KRAFT`. Each requests ten workers. The workload uses three replicated brokers and one isolated controller, 100,000 seed records with nine repeating keys, nine input and output partitions and three Java transactional copiers. The copiers subscribe to the input topic in a shared classic consumer group, copy records to their original partition in transactions of up to 750 records, randomly abort transactions and include group member metadata in their offset commits. Both read-committed verifying consumers read the output, one during copying and the other afterward.
 
@@ -600,7 +600,7 @@ The existing aiokafka seed producer supports the upstream idempotent and repeati
 
 In addition to the upstream assertions, the runner requires both verifying streams to deliver exactly 100,000 partition-tagged records with matching per-partition counts. When using the aiokafka seed producer, its real per-partition acknowledgements must match those counts and there must be no send errors. The three distinct copier workers must start with `--input-partition -1`, `--use-group-metadata` and `--group-mode`, complete the copy, and show actual v1 transactional offset staging with positive group generations and nonempty member IDs from the expected group. Staged membership must match successful group synchronization in each Java copier log. Each worker must provide its own membership evidence and stage offsets. In copier-bounce cases at least one signalled and restarted worker must demonstrate a new member ID. Existing successful commit and abort, real signal, broker restart, fault overlap, topology, adapter participation and archive verification requirements continue to apply. Missing or contradictory evidence makes an upstream PASS inconclusive.
 
-Offline reclassification of the retained CLI-verified collection in `results/20270101T191547Z-inventory-960e2f/` matched all four profiles, including the original source hash for every case. The full inventory remains 1,028 upstream cases and 3,564 matrix combinations, now with 610 configured combinations across 161 profiles. All 29 local unit tests passed, including the group-mode applicability, fault and membership, and partition delivery checks. No system scenarios have been launched for this step.
+Offline reclassification of the retained CLI-verified collection in `results/20270101T191547Z-inventory-960e2f/` matched all four profiles, including the original source hash for every case. The full inventory remains 1,028 upstream cases and 3,564 matrix combinations, now with 610 configured combinations across 161 profiles. All 29 local unit tests passed at implementation, including the group-mode applicability, fault and membership, and partition delivery checks.
 
 #### Planned execution
 
@@ -632,3 +632,17 @@ PY
 ```
 
 The first batch is the Java baseline and `check=True` stops the sequence on a failure or inconclusive result, allowing investigation before proceeding. Preserve each attempt and review the new scenario's resource usage before broadening coverage. The remaining transaction methods concern mixed broker versions, broker upgrades and transactional producer benchmarks.
+
+#### Results
+
+All 16 combinations passed against Kafka 4.1.1 and the pinned aiokafka revision, including all four Java references and all 12 combinations involving aiokafka. The Java references ran first. All 29 local unit tests passed before the system runs.
+
+One initial attempt, the clean copier bounce with aiokafka producer and consumers, passed the corrected upstream assertions but was inconclusive under the runner's fault check. A copier logged completion between its stop signal and restart, followed by another completion after restart. Its participation, delivery, transaction and group-membership evidence passed. A separate retry passed all checks. Both attempts remain available.
+
+The audit matched each supported combination to a passing result and rechecked the saved fault, participation, delivery, transaction protocol and membership evidence. Both consumers received 100,000 records in each passing case, with matching partition counts. Every aiokafka producer acknowledged all 100,000 records without send errors. Each passing case recorded successful commits and 52–86 aborts. Three Java copiers staged offsets using observed group membership, and copier-bounce cases showed a restarted member rejoining. Archive and manifest files are retained for all passing cases; individual archive files were hash-verified by the runner when created.
+
+The upstream workload creates nine input and output partitions, but its nine repeating keys map to seven populated partitions for these client versions. The partition-specific output assertions therefore cover the seven partitions that received records; they do not establish transactional record delivery on the two empty partitions. The group-mode copier remains Java because aiokafka's transactional offset API lacks the required member metadata. The correction to the pinned upstream assertion inputs is documented above and was applied equally to reference and aiokafka runs.
+
+The largest sampled aggregate container memory was 3,269.4 MiB. The longest sample interval was 4.18 seconds. Passing attempts took 308.52–373.47 seconds each. All 17 attempts, including the inconclusive attempt and retry, took approximately 92.5 minutes of sequential case time. The 17 compressed archives occupy 162.4 MB. No cleanup errors were reported.
+
+Results are retained in `results/20270101T191848Z-1543d0/`, `results/20270101T194100Z-ada212/`, `results/20270101T200248Z-6d532f/` and `results/20270101T204650Z-d22c15/`. All 610 configured combinations have executed, and 606 have passed at least once under normal settings. Four milestone 4 reliability combinations remain unresolved.

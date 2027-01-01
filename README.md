@@ -215,7 +215,7 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
   --producer java --consumer java --transactional-copier java
 ```
 
-All 16 combinations are configured and awaiting real-broker execution.
+All 16 combinations passed against real brokers. One initial attempt was inconclusive because the copier completion and restart events overlapped; the retry passed. The nine input partitions received seeded records on seven partitions because of the upstream repeating-key partition mapping.
 
 ## Full-suite inventory
 
