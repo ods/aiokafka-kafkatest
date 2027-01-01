@@ -646,3 +646,56 @@ The upstream workload creates nine input and output partitions, but its nine rep
 The largest sampled aggregate container memory was 3,269.4 MiB. The longest sample interval was 4.18 seconds. Passing attempts took 308.52–373.47 seconds each. All 17 attempts, including the inconclusive attempt and retry, took approximately 92.5 minutes of sequential case time. The 17 compressed archives occupy 162.4 MB. No cleanup errors were reported.
 
 Results are retained in `results/20270101T191848Z-1543d0/`, `results/20270101T194100Z-ada212/`, `results/20270101T200248Z-6d532f/` and `results/20270101T204650Z-d22c15/`. All 610 configured combinations have executed, and 606 have passed at least once under normal settings. Four milestone 4 reliability combinations remain unresolved.
+
+### Transaction step 9 – mixed broker versions
+
+**Implementation prepared. Unit and real-broker validation pending.**
+
+The upstream `core/transactions_mixed_versions_test.py::TransactionsMixedVersionsTest.test_transactions_mixed_versions` has eight collected, non-ignored parameterizations. Each requests eight workers, `metadata_quorum=ISOLATED_KRAFT` and `group_protocol=None`, which leaves the console consumer's group protocol at its classic default. The older releases are 4.0.0, 3.9.1, 3.8.1, 3.7.2, 3.6.2, 3.5.2, 3.4.1 and 3.3.2. The test creates three brokers and one isolated controller at the old version, then selects the current Kafka version for the first broker. The exact upstream test source is mounted read-only and its assertions are unchanged.
+
+The test seeds 1,000 records in one input partition, uses one assigned-partition Java copier with transaction size five and random aborts, and validates equality and lack of duplicates in both read-committed output streams. Input and output have replica assignment `1:2:3`, and each of the 50 transaction-state partitions has assignment `3:2:1`. This deliberately places input and output leadership on the current broker and transaction coordination on an older broker. The upstream test runs a static mixed-version cluster and schedules no broker or client faults. Rolling upgrades are a separate upstream test.
+
+The pinned aiokafka producer supports the idempotent seed workload, and aiokafka consumers can read the committed transactional output using classic groups. The copier uses `--use-group-metadata`, which the pinned aiokafka offset API cannot provide. Keep the Java copier in every supported combination.
+
+#### Historical distribution provisioning and evidence
+
+The provisioning code uses the same Scala artifacts as the pinned upstream `tests/docker/Dockerfile` (Scala 2.12 for the 3.x releases and 2.13 for 4.0.0). `historical_kafka.py` downloads the release and its published SHA-512 checksum from `https://archive.apache.org/dist/kafka/` using `curl`. It verifies the archive before caching it and rechecks the digest on reuse. A checksum mismatch stops preparation. Downloads, checksums and derived Docker images are cached per historical version, so only the selected historical release is added to the existing current worker image for each case. The derived image places the old binaries at `/opt/kafka-<version>`, the location expected by the unmodified upstream path resolver. Historical broker processes have their own container filesystem, as in the existing runner.
+
+The run inputs record the distribution URL, SHA-512 digest, version, Scala artifact name, source hashes and derived image ID. Historical image build logs are retained separately. The Java references must establish actual interoperability and successful provisioning of each selected release. These downloads and image builds have yet to be exercised.
+
+The scenario-specific driver observes the actual topic descriptions immediately after the upstream service creates them, before seeding, and saves the raw responses in `mixed-version-topics.json`. The runner checks each process's role, node ID and installation path from the startup trace against the real `Kafka version` lines in server stdout. Kafka 4.1.1 must run on broker 1 and the selected older release on brokers 2 and 3 and the isolated controller. Both input and output must have broker 1 as leader and replicas 1, 2 and 3 in sync, and all 50 transaction-state partitions must have broker 3 as leader with reversed replica order and all three replicas in sync. The copier's transaction coordinator log must identify that same older broker. These checks complement the upstream delivery assertions and existing adapter participation, transaction-v1 protocol, successful commit and abort, copier completion and topology evidence. The runner requires the single expected lifetime for each Kafka process and copier, with both verifying consumer workers and the seed producer present. Missing or contradictory evidence makes an upstream PASS inconclusive. The short workload can complete before the concurrent consumer joins, so the recorded process order identifies overlap where present.
+
+Offline reclassification of the existing CLI-verified collection in `results/20270101T212100Z-inventory-c16331/` matched all eight cases. The full inventory remains 1,028 upstream cases and 3,564 matrix combinations, now with 642 configured combinations across 169 profiles. The mixed-version block has 32 configured combinations and 32 unsupported aiokafka copier substitutions. Local regression checks have been added for the matrix, historical checksum/cache behavior and version, leader, coordinator and lifecycle evidence. Their execution is pending with the Java references and aiokafka batches.
+
+#### Planned execution
+
+| Seed producer | Verifying consumers | Copier | Cases | Coverage |
+| --- | --- | --- | ---: | --- |
+| Java | Java | Java | 8 | Reference |
+| Java | aiokafka | Java | 8 | Target consumer |
+| aiokafka | Java | Java | 8 | Supporting producer |
+| aiokafka | aiokafka | Java | 8 | Target consumer and supporting producer |
+| Total | | | 32 | |
+
+Run the unit checks first, then all eight Java references before the three aiokafka batches. Preserve the existing serial execution, 1,200 MiB worker and 800 MiB driver memory limits. Each per-version cache is prepared on demand. The first run may take longer due to downloads and image building. On macOS, prefix the integration command with `caffeinate -i` to keep the machine awake.
+
+```bash
+python3 -m unittest discover -s tests
+
+python3 - ../aiokafka <<'PY'
+import subprocess
+import sys
+from run_suite import TESTS
+
+profiles = [name for name in TESTS if name.startswith('mixed-version-transactions-')]
+base = [sys.executable, 'run_suite.py', '--aiokafka-source', sys.argv[1],
+        '--aiokafka-ref', 'b307235066732c28d3a0a09e4c710837575832fc',
+        '--transactional-copier', 'java']
+args = [arg for name in profiles for arg in ('--test', name)]
+for producer, consumer in (('java', 'java'), ('java', 'aiokafka'),
+                           ('aiokafka', 'java'), ('aiokafka', 'aiokafka')):
+    subprocess.run(base + args + ['--producer', producer, '--consumer', consumer], check=True)
+PY
+```
+
+Inspect the Java results and actual historical topology evidence before the substitutions. Keep failures and inconclusive attempts with their diagnostics and resolve provisioning or adapter issues independently. The next transaction steps cover rolling broker upgrades and transactional producer benchmarks.

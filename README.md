@@ -46,7 +46,7 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
 
 Select `java`, `aiokafka` or `both` independently for `--producer` and `--consumer`. The original `--client` flag is an alias for `--consumer`. Group consumption defaults to the Java producer and accepts the full matrix explicitly. The smoke scenario uses only a consumer.
 
-The first combination uses Kafka 4.1.1 and Ducktape 0.12.0. Select `--suite-dir` and `--suite-ref` to use another clean Apache Kafka checkout/revision, `--broker-image` to select the released broker binaries, and `--aiokafka-ref` to select a client commit or tag. The default Kafka broker image is pinned by digest. Other combinations require compatible upstream test dependencies, broker binaries and client capabilities; mixed-version clusters are planned for later milestones.
+The first combination uses Kafka 4.1.1 and Ducktape 0.12.0. Select `--suite-dir` and `--suite-ref` to use another clean Apache Kafka checkout/revision, `--broker-image` to select the released broker binaries, and `--aiokafka-ref` to select a client commit or tag. The default Kafka broker image is pinned by digest. Other combinations require compatible upstream test dependencies, broker binaries and client capabilities. The mixed-version profiles below are reviewed for the pinned Kafka 4.1.1 suite and broker image.
 
 ### Reliability scenarios
 
@@ -217,6 +217,22 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
 
 All 16 combinations passed against real brokers. One initial attempt was inconclusive because the copier completion and restart events overlapped; the retry passed. The nine input partitions received seeded records on seven partitions because of the upstream repeating-key partition mapping.
 
+#### Mixed broker versions
+
+The eight `mixed-version-transactions-<version>` profiles select `TransactionsMixedVersionsTest.test_transactions_mixed_versions` for Kafka 4.0.0, 3.9.1, 3.8.1, 3.7.2, 3.6.2, 3.5.2, 3.4.1 and 3.3.2. The cluster has one Kafka 4.1.1 broker, two brokers and one isolated controller at the older version. The current broker leads the input and output topics, and an older broker leads all 50 transaction-state partitions. The upstream workload seeds 1,000 records and copies them in transactions of five records with random aborts. The two read-committed verifying consumers check equality and absence of duplicates.
+
+The runner downloads the selected historical release and its published SHA-512 checksum from Apache's archive using `curl`. Verified archives are cached in `.work/historical-kafka/`. A derived worker image installs the release at the upstream path, `/opt/kafka-<version>`, alongside the existing current Kafka installation. Each run records the archive digest, download URL and derived image ID. Existing per-worker memory limits and serial execution apply.
+
+Each profile supports the four producer and verifying-consumer combinations with a Java transactional copier. The runner checks actual broker versions, replica placement, leader and coordinator placement, successful transaction commits and aborts, and delivery to both consumers. The scenario starts a static mixed-version cluster, with no scheduled broker or copier restarts. For example, select the Kafka 3.9.1 Java reference:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka \
+  --test mixed-version-transactions-3.9.1 \
+  --producer java --consumer java --transactional-copier java
+```
+
+All 32 supported combinations are configured and awaiting real-broker execution. Group-metadata-based transactional offset commits remain unsupported for the aiokafka copier.
+
 ## Full-suite inventory
 
 The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
@@ -242,7 +258,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 610 entries across 161 profiles, including 480 entries for all 128 parameterizations of `TransactionsTest.test_transactions` in both KRaft topologies and 16 entries for group-mode copying. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 642 entries across 169 profiles, including 480 entries for all 128 parameterizations of `TransactionsTest.test_transactions` in both KRaft topologies, 16 entries for group-mode copying and 32 entries for mixed broker versions. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 
