@@ -98,6 +98,9 @@ def role_requirements(case, role_name, role, inputs):
         if params.get("use_transactions_v2"):
             role = block(role, "needs_review", "aiokafka uses legacy transactional requests; assess legacy copier compatibility with a v2-enabled broker separately",
                          "transactions_v2")
+        if (path == "core/transactions_test.py" and params.get("group_protocol") == "consumer"
+                and role.applicability == "applicable"):
+            role = replace(role, reason="The copier uses assigned partitions and group-ID offset commits; KIP-848 applies only to the verifying consumers")
     if path == "core/compatibility_test_new_broker_test.py" and role_name in ("producer", "consumer"):
         version = params.get(f"{role_name}_version")
         if version and not version.endswith("-SNAPSHOT"):

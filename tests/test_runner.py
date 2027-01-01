@@ -9,9 +9,10 @@ import shutil
 
 from artifact_archive import archive_case
 
-from run_suite import (read_adapter_evidence, read_fault_evidence, read_java_transaction_protocols, read_transaction_outcomes,
+from run_suite import (read_adapter_evidence, read_fault_evidence, read_java_consumer_group_protocols,
+                       read_java_transaction_protocols, read_transaction_outcomes,
                        verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery,
-                       verified_java_transaction_protocol, verified_transactional_copier)
+                       verified_java_consumer_group_protocols, verified_java_transaction_protocol, verified_transactional_copier)
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
@@ -151,6 +152,41 @@ class RecoveryEvidenceTest(unittest.TestCase):
             self.assertFalse(verified_java_transaction_protocol(profile, protocols, events))
             del protocols["copier-1"]
             self.assertFalse(verified_java_transaction_protocol(profile, protocols, events))
+
+    def test_java_consumer_group_protocol_requires_two_actual_kip_848_members(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            workers = ("concurrent", "verifying")
+            events = [{"event": "start", "role": "consumer", "worker": worker, "teardown": False}
+                      for worker in workers]
+            delivery = dict.fromkeys(workers, 33333)
+            logs = []
+            for worker in workers:
+                log = directory / "ducktape" / "run" / worker / "console_consumer.log"
+                log.parent.mkdir(parents=True)
+                log.write_text(f"\tgroup.id = {worker}_consumer\n"
+                               "\tgroup.protocol = consumer\n"
+                               "\tisolation.level = read_committed\n"
+                               "Member member-id with epoch 2 transitioned from ACKNOWLEDGING to STABLE. "
+                               "(org.apache.kafka.clients.consumer.internals.ConsumerMembershipManager)\n")
+                logs.append(log)
+            self.assertTrue(verified_java_consumer_group_protocols(
+                read_java_consumer_group_protocols(directory), events, delivery))
+            content = logs[1].read_text()
+            for old, new in (("group.protocol = consumer", "group.protocol = classic"),
+                             ("isolation.level = read_committed", "isolation.level = read_uncommitted"),
+                             ("verifying_consumer", "concurrent_consumer"),
+                             ("epoch 2", "epoch 0"),
+                             ("ConsumerMembershipManager", "ConsumerCoordinator"),
+                             ("to STABLE", "to RECONCILING")):
+                logs[1].write_text(content.replace(old, new))
+                self.assertFalse(verified_java_consumer_group_protocols(
+                    read_java_consumer_group_protocols(directory), events, delivery))
+            logs[1].write_text(content)
+            protocols = read_java_consumer_group_protocols(directory)
+            self.assertFalse(verified_java_consumer_group_protocols(protocols, events, {"other": 33333, "concurrent": 33333}))
+            del protocols["verifying"]
+            self.assertFalse(verified_java_consumer_group_protocols(protocols, events, delivery))
 
     def test_copier_requires_atomic_batch_progress_and_broker_offset(self):
         with tempfile.TemporaryDirectory() as tmp:

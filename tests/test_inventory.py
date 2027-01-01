@@ -5,7 +5,7 @@ import unittest
 
 from inventory.classify import REVIEWED_CLIENT, REVIEWED_SUITE, case_key, classify
 from inventory.query import compare, select
-from run_suite import BROKER_IMAGE, TESTS, copier_choices, supports_aiokafka_copier
+from run_suite import BROKER_IMAGE, TESTS, consumer_choices, copier_choices, supports_aiokafka_consumer, supports_aiokafka_copier
 
 INPUTS = {"kafka_suite_revision": REVIEWED_SUITE, "aiokafka_revision": REVIEWED_CLIENT,
           "kafka_broker_image": BROKER_IMAGE, "suite_checkout": "/suite", "aiokafka_source": "/client"}
@@ -71,23 +71,41 @@ class InventoryTest(unittest.TestCase):
 
     def test_transaction_profile_configures_all_three_roles(self):
         aliases = [alias for alias in TESTS if alias.startswith("transactions-")]
-        self.assertEqual(64, len(aliases))
-        combined = [alias for alias in aliases if alias.endswith("-combined-kraft")]
+        self.assertEqual(128, len(aliases))
+        classic = [alias for alias in aliases if supports_aiokafka_consumer(alias)]
+        newer = [alias for alias in aliases if not supports_aiokafka_consumer(alias)]
+        self.assertEqual(64, len(classic))
+        self.assertEqual(64, len(newer))
+        combined = [alias for alias in classic if alias.endswith("-combined-kraft")]
         self.assertEqual(32, len(combined))
         for alias in combined:
             symbol, workers, params = TESTS[alias]
             self.assertEqual(TESTS[alias.removesuffix("-combined-kraft")],
                              (symbol, workers, {**params, "metadata_quorum": "ISOLATED_KRAFT"}))
             self.assertEqual("COMBINED_KRAFT", params["metadata_quorum"])
+        for alias in newer:
+            symbol, workers, params = TESTS[alias]
+            self.assertEqual(TESTS[alias.removesuffix("-consumer-protocol")],
+                             (symbol, workers, {**params, "group_protocol": "classic"}))
+            self.assertEqual("consumer", params["group_protocol"])
+            self.assertEqual(["java"], consumer_choices(alias, "both"))
+            self.assertEqual(["java"], consumer_choices(alias, "java"))
+            with self.assertRaises(ValueError):
+                consumer_choices(alias, "aiokafka")
         data = inventory(*(upstream_case(alias) for alias in aliases))
+        self.assertEqual(480, data["summary"]["matrix_readiness"]["runner_configured"])
         for case in data["cases"]:
             alias = case["runner_test"]
             configured = [entry for entry in case["matrix"] if entry["readiness"] == "runner_configured"]
-            self.assertEqual(8 if supports_aiokafka_copier(alias) else 4, len(configured))
+            self.assertEqual(2 * len(consumer_choices(alias, "both")) * len(copier_choices(alias, "both")), len(configured))
+            self.assertEqual(set(consumer_choices(alias, "both")),
+                             {entry["clients"]["consumer"] for entry in configured})
             self.assertEqual(set(copier_choices(alias, "both")),
                              {entry["clients"]["transactional_copier"] for entry in configured})
             for entry in case["matrix"]:
-                if entry["clients"]["transactional_copier"] == "aiokafka" and not supports_aiokafka_copier(alias):
+                if entry["clients"]["consumer"] == "aiokafka" and not supports_aiokafka_consumer(alias):
+                    self.assertEqual("unsupported", entry["readiness"])
+                elif entry["clients"]["transactional_copier"] == "aiokafka" and not supports_aiokafka_copier(alias):
                     self.assertEqual("unsupported" if case["parameters"]["use_group_metadata"] else "needs_review",
                                      entry["readiness"])
             if not supports_aiokafka_copier(alias):
@@ -97,9 +115,20 @@ class InventoryTest(unittest.TestCase):
                                   parameters={}, clients={"transactional_copier": "aiokafka"},
                                   readiness="runner_configured", coverage=None)
         selection = select(data, args)
-        self.assertEqual(64, selection["count"])
+        self.assertEqual(96, selection["count"])
         for entry in selection["entries"]:
             self.assertEqual(["--transactional-copier", "aiokafka"], entry["runner_args"][-2:])
+        args.parameters = {"group_protocol": "consumer"}
+        args.clients = {}
+        selection = select(data, args)
+        self.assertEqual(160, selection["count"])
+        self.assertEqual(64, sum(entry["coverage"] == "java_reference" for entry in selection["entries"]))
+        self.assertEqual(64, sum(entry["coverage"] == "supporting" for entry in selection["entries"]))
+        self.assertEqual(32, sum(entry["coverage"] == "target" for entry in selection["entries"]))
+        args.readiness = "unsupported"
+        self.assertEqual(320, select(data, args)["count"])
+        args.readiness = "needs_review"
+        self.assertEqual(32, select(data, args)["count"])
 
     def test_historical_java_client_cannot_be_substituted(self):
         params = {"producer_version": "4.1.1-SNAPSHOT", "consumer_version": "2.1.1"}
