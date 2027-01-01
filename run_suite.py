@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run unchanged Apache Kafka system tests against Java or aiokafka clients."""
+"""Run Apache Kafka system tests against Java or aiokafka clients."""
 
 import argparse
 import datetime as dt
+import difflib
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 import time
 import uuid
+from collections import Counter
 
 from artifact_archive import archive_case, evidence_files
 
@@ -22,6 +24,9 @@ ROOT = Path(__file__).resolve().parent
 WORK = ROOT / ".work"
 SUITE_REF = "be816b82d25370ceac697ccf7c88cea873e9b4e3"
 BROKER_IMAGE = "apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40"
+GROUP_MODE_TRANSACTION_FILE = "core/group_mode_transactions_test.py"
+GROUP_MODE_TRANSACTION = GROUP_MODE_TRANSACTION_FILE + "::GroupModeTransactionsTest.test_transactions"
+GROUP_MODE_SOURCE_SHA256 = "3e92e442b24b5fac1e3d4112a5c4510d55f619740994c7ddf45ce152e35107b1"
 TESTS = {
     "smoke": (
         "client/pluggable_test.py::PluggableConsumerTest.test_start_stop",
@@ -122,9 +127,24 @@ for quorum_suffix, metadata_quorum in (
                          "use_transactions_v2": transactions_v2},
                     )
 
+for name, target, mode in (
+    ("broker-bounce", "brokers", "clean_bounce"),
+    ("broker-hard-bounce", "brokers", "hard_bounce"),
+    ("copier-bounce", "clients", "clean_bounce"),
+    ("copier-hard-bounce", "clients", "hard_bounce"),
+):
+    TESTS[f"group-mode-transactions-{name}"] = (
+        GROUP_MODE_TRANSACTION, 10,
+        {"metadata_quorum": "ISOLATED_KRAFT", "bounce_target": target, "failure_mode": mode},
+    )
+
+
+def is_group_mode_transaction(test_name):
+    return TESTS[test_name][0] == GROUP_MODE_TRANSACTION
+
 
 def is_transaction(test_name):
-    return TESTS[test_name][0] == TESTS["transactions-ordered-broker-bounce"][0]
+    return is_group_mode_transaction(test_name) or TESTS[test_name][0] == TESTS["transactions-ordered-broker-bounce"][0]
 
 
 def supports_aiokafka_consumer(test_name):
@@ -143,7 +163,8 @@ def supports_aiokafka_copier(test_name):
     params = TESTS[test_name][2]
     # The upstream group_protocol parameter applies to the verifying consumers.
     # The copier always uses assigned partitions in this test method.
-    return is_transaction(test_name) and not (params["use_group_metadata"] or params["use_transactions_v2"])
+    return (is_transaction(test_name) and not is_group_mode_transaction(test_name)
+            and not (params["use_group_metadata"] or params["use_transactions_v2"]))
 
 
 def copier_choices(test_name, selection):
@@ -158,7 +179,52 @@ def copier_choices(test_name, selection):
 
 def transaction_workload(test_name):
     """Return the number of input partitions and seeded records."""
+    if is_group_mode_transaction(test_name):
+        return (9, 100000)
     return (1, 33333) if TESTS[test_name][2]["check_order"] else (2, 100000)
+
+
+def transaction_copier_count(test_name):
+    return 3 if is_group_mode_transaction(test_name) else transaction_workload(test_name)[0]
+
+
+def corrected_group_mode_source(source):
+    """Repair the pinned upstream assertion inputs without changing any assertions."""
+    if hashlib.sha256(source).hexdigest() != GROUP_MODE_SOURCE_SHA256:
+        raise ValueError("Unreviewed group-mode transaction source; reassess its assertion correction")
+    original = source.decode("utf-8")
+    corrected = original.replace(
+        "return seed_producer.acked_by_partition",
+        "return {tp.partition: values for tp, values in seed_producer.acked_by_partition.items()}",
+        1,
+    ).replace(
+        "            output_message_set = set(output_messages_by_partition[p])",
+        "            input_messages = input_messages_by_partition[p]\n"
+        "            output_messages = output_messages_by_partition[p]\n"
+        "            concurrently_consumed_messages = concurrently_consumed_message_by_partition[p]\n\n"
+        "            output_message_set = set(output_messages_by_partition[p])",
+        1,
+    )
+    return corrected
+
+
+def group_mode_source(suite):
+    return (suite / "tests/kafkatest/tests" / GROUP_MODE_TRANSACTION_FILE).read_bytes()
+
+
+def prepare_group_mode_source(suite, directory):
+    source = group_mode_source(suite)
+    corrected = corrected_group_mode_source(source)
+    patched = directory / "group_mode_transactions_test.py"
+    patched.write_bytes(corrected.encode("utf-8"))
+    diff = directory / "upstream-test.patch"
+    diff.write_text("".join(difflib.unified_diff(source.decode("utf-8").splitlines(keepends=True),
+                                              corrected.splitlines(keepends=True),
+                                              fromfile="a/" + GROUP_MODE_TRANSACTION_FILE,
+                                              tofile="b/" + GROUP_MODE_TRANSACTION_FILE)))
+    return patched, {"original_sha256": GROUP_MODE_SOURCE_SHA256,
+                     "corrected_sha256": hashlib.sha256(patched.read_bytes()).hexdigest(),
+                     "source": patched.name, "diff": diff.name}
 
 
 def is_console(test_name):
@@ -367,6 +433,8 @@ def read_adapter_evidence(directory, role):
         evidence.update(
             records_acked=sum(event.get("name") == "producer_send_success" for event in events),
             send_errors=sum(event.get("name") == "producer_send_error" for event in events),
+            records_acked_by_partition=dict(Counter(str(event["partition"]) for event in events
+                                                    if event.get("name") == "producer_send_success" and "partition" in event)),
         )
     elif role == "transactional_copier":
         for worker, stream in worker_events.items():
@@ -449,7 +517,7 @@ def read_fault_evidence(directory):
     copier_start = re.compile(r"Running TransactionalMessageCopier-\S+ node \d+ on (\S+)")
     kafka_start = re.compile(r"Attempting to start KafkaService \w+ on \S+@(\S+) with command:")
     copier_command = re.compile(r"\S+@(\S+): Running ssh command: .*? --transactional-id (copier-\d+) "
-                               r".*? --input-partition (\d+)\b")
+                               r".*? --input-partition (-?\d+)\b")
     copier_finish = re.compile(r"\b(copier-\d+) : Finished message copy")
     kill = re.compile(r"\S+@(\S+): Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
     events = []
@@ -561,26 +629,30 @@ def verified_transaction_faults(test_name, active):
     combined = params["metadata_quorum"] == "COMBINED_KRAFT"
     if len(brokers) != 3 or len(controllers) != 1 or bool(brokers & controllers) != combined:
         return False
-    num_partitions, _ = transaction_workload(test_name)
+    group_mode = is_group_mode_transaction(test_name)
+    num_copiers = transaction_copier_count(test_name)
     workers = {event["worker"] for event in copier_starts}
-    if (len(workers) != num_partitions or any(event.get("worker") not in workers for event in copier_events)
+    if (len(workers) != num_copiers or any(event.get("worker") not in workers for event in copier_events)
             or len({event["worker"] for event in active
                     if event["role"] == "consumer" and event["event"] == "start"}) != 2):
         return False
-    partitions = set()
+    identities = set()
     restarts = 0
     copy_intervals = []
     for worker in workers:
         stream = [event for event in copier_events if event["worker"] == worker]
         starts = [event for event in stream if event["event"] == "start"]
         partition = starts[0].get("input_partition")
-        if partition not in range(num_partitions) or partition in partitions:
+        transactional_id = starts[0].get("transactional_id")
+        if (transactional_id not in {f"copier-{index}" for index in range(num_copiers)}
+                or transactional_id in identities):
             return False
-        partitions.add(partition)
-        transactional_id = f"copier-{partition}"
+        identities.add(transactional_id)
+        if partition != (-1 if group_mode else int(transactional_id.split("-")[1])):
+            return False
         if any(event.get("transactional_id") != transactional_id or event.get("input_partition") != partition
-               or event.get("use_group_metadata", False) != params["use_group_metadata"]
-               or event.get("group_mode", False)
+               or event.get("use_group_metadata", False) != params.get("use_group_metadata", group_mode)
+               or event.get("group_mode", False) != group_mode
                for event in starts):
             return False
         if stream[-1].get("transactional_id") != transactional_id:
@@ -647,6 +719,34 @@ def read_transaction_delivery(directory):
     return counts
 
 
+def read_group_mode_delivery(directory):
+    """Count records by partition as printed by the upstream console formatter."""
+    delivery = {}
+    pattern = re.compile(r"Partition:(\d+)\t-?\d+")
+    for file, stream in evidence_files(directory, "console_consumer.stdout"):
+        worker = file.parent.name
+        if worker in delivery:
+            raise ValueError(f"multiple console output files for {worker}")
+        delivery[worker] = dict(Counter(match[1] for line in stream if (match := pattern.fullmatch(line.rstrip("\r\n")))))
+    return delivery
+
+
+def verified_group_mode_delivery(test_name, delivery, evidence, events):
+    partitions, total = transaction_workload(test_name)
+    workers = {event["worker"] for event in events if event["role"] == "consumer"
+               and event["event"] == "start" and not event["teardown"]}
+    if len(workers) != 2 or workers != delivery.keys():
+        return False
+    counts = list(delivery.values())
+    if (counts[0] != counts[1] or sum(counts[0].values()) != total
+            or not counts[0].keys() <= {str(partition) for partition in range(partitions)}):
+        return False
+    if "producer" in evidence:
+        producer = evidence["producer"]
+        return not producer["send_errors"] and producer["records_acked_by_partition"] == counts[0]
+    return True
+
+
 def read_transaction_outcomes(directory):
     outcomes = {"committed": 0, "aborted": 0}
     pattern = re.compile(r"Received transactional response EndTxnResponseData\([^)]*errorCode=0,.*?\).*?for request EndTxnRequestData\([^)]*committed=(true|false)\)")
@@ -673,9 +773,61 @@ def read_java_transaction_protocols(directory):
 def verified_java_transaction_protocol(test_name, protocols, events):
     workers = {event["worker"] for event in events if event["role"] == "transactional_copier"
                and event["event"] == "start" and not event["teardown"]}
-    expected, other = ("v2", "v1") if TESTS[test_name][2]["use_transactions_v2"] else ("v1", "v2")
-    return (len(workers) == transaction_workload(test_name)[0] and workers == protocols.keys()
+    expected, other = ("v2", "v1") if TESTS[test_name][2].get("use_transactions_v2") else ("v1", "v2")
+    return (len(workers) == transaction_copier_count(test_name) and workers == protocols.keys()
             and all(counts[expected] > 0 and counts[other] == 0 for counts in protocols.values()))
+
+
+def read_java_group_mode_membership(directory):
+    """Capture real group generations and member IDs used in transactional offset staging."""
+    pattern = re.compile(r"Begin adding offsets .* for consumer group GroupMetadata\(groupId = ([^,]+), "
+                         r"generationId = (-?\d+), memberId = ([^,]*), groupInstanceId = [^)]*\) to transaction")
+    synced_group = re.compile(r"Successfully synced group in generation Generation\{generationId=(\d+), "
+                              r"memberId='([^']+)', protocol='[^']+'\}")
+    membership = {}
+    for file, stream in evidence_files(directory, "transactional_message_copier.log"):
+        worker = file.parent.name
+        if worker in membership:
+            raise ValueError(f"multiple copier logs for {worker}")
+        counts = Counter()
+        synced = set()
+        for line in stream:
+            if match := pattern.search(line):
+                counts[(match[1], int(match[2]), match[3])] += 1
+            if match := synced_group.search(line):
+                synced.add((int(match[1]), match[2]))
+        membership[worker] = {
+            "offset_staging": [{"group_id": group, "generation_id": generation, "member_id": member, "count": count}
+                               for (group, generation, member), count in sorted(counts.items())],
+            "synced": [{"generation_id": generation, "member_id": member} for generation, member in sorted(synced)],
+        }
+    return membership
+
+
+def verified_java_group_mode_membership(test_name, membership, protocols, events):
+    workers = {event["worker"] for event in events if event["role"] == "transactional_copier"
+               and event["event"] == "start" and not event["teardown"]}
+    if len(workers) != transaction_copier_count(test_name) or workers != membership.keys() or workers != protocols.keys():
+        return False
+    members = set()
+    restarted = {event["worker"] for event in events if event["role"] == "transactional_copier"
+                 and event["event"] == "signal" and not event["teardown"]}
+    rejoined = False
+    for worker, data in membership.items():
+        entries = data["offset_staging"]
+        synced = {(entry["generation_id"], entry["member_id"]) for entry in data["synced"]}
+        if (not entries or sum(entry["count"] for entry in entries) != protocols[worker]["v1"]
+                or any(entry["group_id"] != "grouped-transactions-test-consumer-group"
+                       or entry["generation_id"] <= 0 or not entry["member_id"]
+                       or (entry["generation_id"], entry["member_id"]) not in synced for entry in entries)):
+            return False
+        worker_members = {member for _, member in synced}
+        if members & worker_members:
+            return False
+        members.update(worker_members)
+        if worker in restarted and len(worker_members) > 1:
+            rejoined = True
+    return not restarted or rejoined
 
 
 def read_java_consumer_group_protocols(directory):
@@ -887,6 +1039,12 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         case_name += "-copier-aiokafka"
     directory = result_root / case_name
     directory.mkdir()
+    group_mode = is_group_mode_transaction(test_name)
+    source_mount = []
+    upstream_test_patch = None
+    if group_mode:
+        patched, upstream_test_patch = prepare_group_mode_source(suite, directory)
+        source_mount = ["--mount", f"type=bind,src={patched},dst=/suite/tests/kafkatest/tests/{GROUP_MODE_TRANSACTION_FILE},readonly"]
     prefix = f"aiokafka-kafkatest-{uuid.uuid4().hex[:10]}"
     network = prefix
     workers = [f"{prefix}-worker-{number:02d}" for number in range(1, node_count + 1)]
@@ -929,6 +1087,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                        "--mount", f"type=bind,src={ROOT / 'adapters'},dst=/adapters,readonly",
                        "--memory", "800m", "--memory-swap", "800m",
                        "--mount", f"type=bind,src={suite},dst=/suite,readonly",
+                       *source_mount,
                        "--mount", f"type=bind,src={directory},dst=/results",
                        image, "sleep", "infinity", stdout=subprocess.DEVNULL)
         created.append(driver)
@@ -991,12 +1150,19 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         transaction_outcomes = {}
         transaction_protocols = {}
         java_consumer_group_protocols = {}
+        group_mode_delivery = {}
+        java_group_mode_membership = {}
         try:
             upstream = read_upstream_result(directory, test_path, parameters)
             fault_evidence = read_fault_evidence(directory)
             if is_transaction(test_name):
-                transaction_delivery = read_transaction_delivery(directory)
-                if parameters["group_protocol"] == "consumer":
+                if group_mode:
+                    group_mode_delivery = read_group_mode_delivery(directory)
+                    transaction_delivery = {worker: sum(counts.values()) for worker, counts in group_mode_delivery.items()}
+                    java_group_mode_membership = read_java_group_mode_membership(directory)
+                else:
+                    transaction_delivery = read_transaction_delivery(directory)
+                if parameters.get("group_protocol") == "consumer":
                     java_consumer_group_protocols = read_java_consumer_group_protocols(directory)
                 if transactional_copier == "aiokafka":
                     evidence["transactional_copier"] = read_adapter_evidence(directory, "transactional_copier")
@@ -1014,9 +1180,13 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         if status == "passed":
             if upstream is None or upstream["status"] != "PASS":
                 status = "inconclusive"
-            elif (is_transaction(test_name) and parameters["group_protocol"] == "consumer"
+            elif (is_transaction(test_name) and parameters.get("group_protocol") == "consumer"
                   and not verified_java_consumer_group_protocols(java_consumer_group_protocols, fault_evidence,
                                                                 transaction_delivery)):
+                status = "inconclusive"
+            elif group_mode and not (verified_group_mode_delivery(test_name, group_mode_delivery, evidence, fault_evidence)
+                                     and verified_java_group_mode_membership(test_name, java_group_mode_membership,
+                                                                            transaction_protocols, fault_evidence)):
                 status = "inconclusive"
             elif not (verified_participation(test_name, evidence) and verified_faults(test_name, fault_evidence)
                       and verified_console_delivery(test_name, evidence, fault_evidence)
@@ -1040,10 +1210,14 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             result["transaction_delivery"] = transaction_delivery
             result["transaction_outcomes"] = transaction_outcomes
             result["transactional_copier"] = transactional_copier
-            if parameters["group_protocol"] == "consumer":
+            if parameters.get("group_protocol") == "consumer":
                 result["java_consumer_group_protocols"] = java_consumer_group_protocols
             if transactional_copier == "java":
                 result["java_transaction_protocols"] = transaction_protocols
+            if group_mode:
+                result["upstream_test_patch"] = upstream_test_patch
+                result["group_mode_partition_delivery"] = group_mode_delivery
+                result["java_group_mode_membership"] = java_group_mode_membership
         write_json(directory / "result.json", result)
         try:
             result["artifact_archive"] = archive_case(directory)
@@ -1095,6 +1269,8 @@ def main():
     WORK.mkdir(exist_ok=True)
     suite = args.suite_dir.resolve()
     suite_ref = prepare_suite(suite, args.suite_ref)
+    if any(is_group_mode_transaction(test) for test in tests):
+        corrected_group_mode_source(group_mode_source(suite))
     client_ref = revision(args.aiokafka_source.resolve(), args.aiokafka_ref)
     result_root = ROOT / "results" / (dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[:6])
     result_root.mkdir(parents=True)

@@ -9,7 +9,8 @@ import shutil
 
 from artifact_archive import archive_case
 
-from run_suite import (read_adapter_evidence, read_fault_evidence, read_java_consumer_group_protocols,
+from run_suite import (read_adapter_evidence, read_fault_evidence, read_group_mode_delivery, read_java_consumer_group_protocols,
+                       read_java_group_mode_membership, verified_group_mode_delivery, verified_java_group_mode_membership,
                        read_java_transaction_protocols, read_transaction_outcomes,
                        verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery,
                        verified_java_consumer_group_protocols, verified_java_transaction_protocol, verified_transactional_copier)
@@ -373,6 +374,73 @@ class RecoveryEvidenceTest(unittest.TestCase):
             start_event["input_partition"] = 0
             self.assertFalse(verified_faults(profile, faults))
             self.assertFalse(verified_transactional_copier(profile, evidence, faults))
+
+    def test_group_mode_transactions_require_group_membership_and_restart(self):
+        profile = "group-mode-transactions-copier-hard-bounce"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            log = directory / "ducktape" / "run" / "test_log.debug"
+            log.parent.mkdir(parents=True)
+
+            def start(index):
+                return [f"Running TransactionalMessageCopier-{index}-123 node 1 on copier-{index}",
+                        f"ducker@copier-{index}: Running ssh command: java --transactional-id copier-{index} "
+                        "--consumer-group grouped-transactions-test-consumer-group --input-partition -1 "
+                        "--use-group-metadata --group-mode"]
+
+            lines = [f"process.roles={'controller' if i == 0 else 'broker'}\n"
+                     f"Attempting to start KafkaService concurrently on ducker@broker-{i} with command: kafka-server-start.sh"
+                     for i in range(4)]
+            lines += start(0) + start(1) + start(2) + ["Running ConsoleConsumer-0-123 node 1 on concurrent",
+                                                       "ducker@copier-1: Running ssh command: kill -9 42"] + start(1)
+            lines += [f"copier-{i} : Finished message copy" for i in range(3)]
+            lines += ["Running ConsoleConsumer-0-456 node 1 on verifying"]
+            log.write_text("\n".join(lines))
+            faults = read_fault_evidence(directory)
+            self.assertTrue(verified_faults(profile, faults))
+            for worker in range(3):
+                copier_log = log.parent / f"copier-{worker}" / "transactional_message_copier.log"
+                copier_log.parent.mkdir()
+                member = f"member-{worker}"
+                copier_log.write_text(
+                    f"Successfully synced group in generation Generation{{generationId=3, memberId='{member}', protocol='range'}}\n"
+                    "Begin adding offsets {input-topic-0=offset} for consumer group "
+                    f"GroupMetadata(groupId = grouped-transactions-test-consumer-group, generationId = 3, memberId = {member}, "
+                    "groupInstanceId = ) to transaction (org.apache.kafka.clients.producer.internals.TransactionManager)\n"
+                    + ("Successfully synced group in generation Generation{generationId=4, memberId='replacement', protocol='range'}\n"
+                       if worker == 1 else ""))
+            protocols = read_java_transaction_protocols(directory)
+            members = read_java_group_mode_membership(directory)
+            self.assertTrue(verified_java_transaction_protocol(profile, protocols, faults))
+            self.assertTrue(verified_java_group_mode_membership(profile, members, protocols, faults))
+            replacement = members["copier-1"]["synced"].pop()
+            self.assertFalse(verified_java_group_mode_membership(profile, members, protocols, faults))
+            members["copier-1"]["synced"].append(replacement)
+            members["copier-2"]["offset_staging"][0]["generation_id"] = -1
+            self.assertFalse(verified_java_group_mode_membership(profile, members, protocols, faults))
+            next(event for event in faults if event.get("group_mode"))["input_partition"] = 0
+            self.assertFalse(verified_faults(profile, faults))
+
+    def test_group_mode_delivery_keeps_partition_identity(self):
+        profile = "group-mode-transactions-broker-bounce"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for worker in ("concurrent", "verifying"):
+                log = directory / "ducktape" / "run" / worker / "console_consumer.stdout"
+                log.parent.mkdir(parents=True)
+                log.write_text("Partition:0\t1\nPartition:2\t2\nPartition:0\t3\nshutdown_complete\n")
+            delivery = read_group_mode_delivery(directory)
+            self.assertEqual({"concurrent": {"0": 2, "2": 1}, "verifying": {"0": 2, "2": 1}}, delivery)
+            counts = {"0": 60000, "2": 40000}
+            events = [{"role": "consumer", "event": "start", "worker": worker, "teardown": False} for worker in delivery]
+            delivery = {worker: counts.copy() for worker in delivery}
+            evidence = {"producer": {"send_errors": 0, "records_acked_by_partition": counts.copy()}}
+            self.assertTrue(verified_group_mode_delivery(profile, delivery, evidence, events))
+            delivery["verifying"] = {"0": 59999, "2": 40001}
+            self.assertFalse(verified_group_mode_delivery(profile, delivery, evidence, events))
+            delivery["verifying"] = counts.copy()
+            evidence["producer"]["records_acked_by_partition"] = {"0": 59999, "2": 40001}
+            self.assertFalse(verified_group_mode_delivery(profile, delivery, evidence, events))
 
     def test_hard_broker_bounces_require_restart_and_overlap_with_copy(self):
         def event(role, name, worker=None, **fields):

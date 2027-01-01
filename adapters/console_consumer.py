@@ -22,9 +22,11 @@ def parse_args():
     parser.add_argument("--from-beginning", action="store_true", required=True)
     parser.add_argument("--timeout-ms", type=int)
     parser.add_argument("--formatter", choices=["org.apache.kafka.tools.consumer.LoggingMessageFormatter"], required=True)
+    parser.add_argument("--property", choices=["print.partition=true"], action="append", default=[])
     parser.add_argument("--consumer-property", action="append", default=[])
     parser.add_argument("--enable-systest-events", action="store_true")
     args = parser.parse_args()
+    args.print_partition = "print.partition=true" in args.property
     props = {}
     for line in args.config.read_text().splitlines() + args.consumer_property:
         line = line.strip()
@@ -64,7 +66,10 @@ async def consume(args):
             count = 0
             for records in batches.values():
                 for record in records:
-                    print(record.value.decode("utf-8"), flush=True)
+                    value = record.value.decode("utf-8")
+                    if args.print_partition:
+                        value = f"Partition:{record.partition}\t{value}"
+                    print(value, flush=True)
                     count += 1
             if count:
                 emit("records_consumed", upstream=False, count=count)

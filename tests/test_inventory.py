@@ -130,6 +130,23 @@ class InventoryTest(unittest.TestCase):
         args.readiness = "needs_review"
         self.assertEqual(32, select(data, args)["count"])
 
+    def test_group_mode_transactions_require_java_copier(self):
+        profiles = [alias for alias in TESTS if alias.startswith("group-mode-transactions-")]
+        self.assertEqual(4, len(profiles))
+        data = inventory(*(upstream_case(alias) for alias in profiles))
+        self.assertEqual({"runner_configured": 16, "unsupported": 16}, data["summary"]["matrix_readiness"])
+        for case in data["cases"]:
+            self.assertEqual(10, case["workers"])
+            self.assertEqual(["java"], copier_choices(case["runner_test"], "both"))
+            with self.assertRaises(ValueError):
+                copier_choices(case["runner_test"], "aiokafka")
+            self.assertIn("partition_output", case["roles"]["consumer"]["capabilities"])
+            self.assertIn("group_membership", case["roles"]["transactional_copier"]["capabilities"])
+            self.assertIn("upstream_assertion_input_correction", case["environment_requirements"])
+            for entry in case["matrix"]:
+                if entry["readiness"] == "runner_configured":
+                    self.assertEqual("java", entry["clients"]["transactional_copier"])
+
     def test_historical_java_client_cannot_be_substituted(self):
         params = {"producer_version": "4.1.1-SNAPSHOT", "consumer_version": "2.1.1"}
         case = collected("core/compatibility_test_new_broker_test.py::ClientCompatibilityTestNewBroker.test_compatibility", params)

@@ -68,11 +68,14 @@ def role_requirements(case, role_name, role, inputs):
             role = require(role, "acks_zero")
         if params.get("enable_idempotence") or "transactions" in path or path == "core/eligible_leader_replicas_test.py":
             role = require(role, "idempotent_produce")
-        if path in ("core/reassign_partitions_test.py", "core/get_offset_shell_test.py", "streams/streams_standby_replica_test.py"):
+        if path in ("core/reassign_partitions_test.py", "core/get_offset_shell_test.py", "streams/streams_standby_replica_test.py",
+                    "core/group_mode_transactions_test.py"):
             role = require(role, "repeating_keys")
         if path == "core/reassign_partitions_test.py" and not params.get("reassign_from_offset_zero", True):
             role = require(role, "message_create_time", "idempotent_produce")
     if role_name == "consumer" and (not path.startswith(("connect/", "streams/")) or method == "test_transformations"):
+        if path == "core/group_mode_transactions_test.py":
+            role = require(role, "partition_output")
         if params.get("group_protocol") == "consumer":
             role = block(role, "unsupported", "aiokafka lacks the KIP-848 consumer group protocol", "kip_848")
         if params.get("static_membership") or method in ("test_static_consumer_persisted_after_rejoin", "test_fencing_static_consumer"):
@@ -92,6 +95,8 @@ def role_requirements(case, role_name, role, inputs):
         if method == "test_broker_rolling_bounce" and path == "client/consumer_test.py":
             role = require(role, "metadata_recovery_strategy_none")
     if role_name == "transactional_copier":
+        if path == "core/group_mode_transactions_test.py":
+            role = require(role, "group_membership")
         if params.get("use_group_metadata") or path != "core/transactions_test.py":
             role = block(role, "unsupported", "aiokafka's send_offsets_to_transaction accepts group_id rather than group metadata",
                          "transactional_group_metadata")
@@ -132,7 +137,7 @@ def adapter_readiness(role):
     basic = {"acknowledged_delivery", "group_membership", "offset_commits", "idempotent_produce",
              "assignor:RangeAssignor", "compression:none", "compression:gzip", "repeating_keys",
              "static_membership", "auto_commit", "metadata_recovery_strategy_none", "record_decoding",
-             "message_create_time", "read_committed", "transactional_copy", "transactional_offset_commit"}
+             "message_create_time", "read_committed", "transactional_copy", "transactional_offset_commit", "partition_output"}
     if set(role.capabilities) - basic:
         return "adapter_extension_needed"
     return "adapter_present_unverified"
@@ -161,6 +166,8 @@ def environment_requirements(case):
     method = name.split(".")[-1]
     params = case["effective_parameters"]
     requirements = set()
+    if path == "core/group_mode_transactions_test.py":
+        requirements.add("upstream_assertion_input_correction")
     if path in {"core/consume_bench_test.py", "core/produce_bench_test.py", "core/share_consume_bench_test.py",
                 "core/replica_scale_test.py", "core/round_trip_fault_test.py", "core/network_degrade_test.py",
                 "core/replication_replica_failure_test.py", "tools/trogdor_test.py", "tools/kibosh_test.py"}:
