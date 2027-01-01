@@ -192,6 +192,31 @@ With `--consumer both`, the runner includes the aiokafka verifying consumers in 
 
 The 64 KIP-848 profiles have 160 supported combinations, including 64 Java references, 64 aiokafka seed-producer-only combinations, and 32 aiokafka transactional-copier combinations. All 160 passed against real brokers. The latter exercise transactional copying observed by consumers using the newer protocol. See [VALIDATION.md](VALIDATION.md) for results and fault timing.
 
+#### Group-mode copying
+
+The four `group-mode-transactions-*` profiles select Kafka's `GroupModeTransactionsTest.test_transactions` with isolated KRaft. Three Java copiers subscribe to nine input partitions in the same classic consumer group, copy 100,000 seeded records to nine output partitions and commit group offsets transactionally. Both verifying consumers read the output with `read_committed` and print the actual record partition. The original assertions check equality, order and absence of duplicates within each partition.
+
+| Profile | Fault |
+| --- | --- |
+| `group-mode-transactions-broker-bounce` | Clean broker restart |
+| `group-mode-transactions-broker-hard-bounce` | Hard broker restart |
+| `group-mode-transactions-copier-bounce` | Clean group member restart |
+| `group-mode-transactions-copier-hard-bounce` | Hard group member restart |
+
+Each profile supports the four seed-producer and verifying-consumer combinations with Java copiers. The aiokafka copier is unsupported because this scenario requires member and generation metadata when committing offsets in a transaction. The runner checks actual classic-group synchronization and transactional offset staging with positive generations and member IDs, along with copier progress, faults, successful commits and aborts and per-partition delivery.
+
+Kafka 4.1.1's group-mode test has two defects in the inputs to its final assertions. The runner uses a hash-checked copy of that test with those inputs corrected, retaining the original assertions and the unmodified upstream checkout. Each case saves the corrected source and its patch and hashes for review. Java references use the same correction. See [VALIDATION.md](VALIDATION.md) for the exact changes.
+
+For example, select the Java reference for a hard copier bounce:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka \
+  --test group-mode-transactions-copier-hard-bounce \
+  --producer java --consumer java --transactional-copier java
+```
+
+All 16 combinations are configured and awaiting real-broker execution.
+
 ## Full-suite inventory
 
 The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
@@ -217,7 +242,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 594 entries across 157 profiles, including 480 entries for all 128 parameterizations of `TransactionsTest.test_transactions` in both KRaft topologies. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 610 entries across 161 profiles, including 480 entries for all 128 parameterizations of `TransactionsTest.test_transactions` in both KRaft topologies and 16 entries for group-mode copying. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 
@@ -263,4 +288,4 @@ A case passes only after the selected upstream assertions succeed. aiokafka case
 
 The runner creates uniquely named disposable workers and a private bridge network per case and removes them after execution. It retains the cached image and results for subsequent runs. Test source is mounted read-only and the selected local aiokafka revision is packaged using `git archive`.
 
-The verifiable consumer adapter supports classic range assignment, static membership, plaintext connections, native automatic commits, explicit synchronous commits and verbose record events. The console consumer adapter supports the classic plaintext record-validation contract used by partition reassignment. The producer adapter supports plaintext, acknowledged sends, idempotence, throughput and record limits, explicit older message timestamps, and the upstream numeric value and repeating-key format. The upstream idempotent producer profile requests a million retries and up to five in-flight requests. aiokafka uses its native idempotent retry and request ordering behavior. Other Java-specific retry counts and unsupported producer options fail explicitly. Additional client capabilities are future milestones.
+The verifiable consumer adapter supports classic range assignment, static membership, plaintext connections, native automatic commits, explicit synchronous commits and verbose record events. The console consumer adapter supports classic plaintext record validation, read-committed isolation and partition-aware formatting for group-mode transactions. The producer adapter supports plaintext, acknowledged sends, idempotence, throughput and record limits, explicit older message timestamps, and the upstream numeric value and repeating-key format. The upstream idempotent producer profile requests a million retries and up to five in-flight requests. aiokafka uses its native idempotent retry and request ordering behavior. Other Java-specific retry counts and unsupported producer options fail explicitly. Additional client capabilities are future milestones.

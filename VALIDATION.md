@@ -578,3 +578,57 @@ In all 80 broker-bounce cases, copying was active at the first broker shutdown. 
 Peak sampled container memory was 2,728.8 MiB, the longest resource-sampling gap was 4.85 seconds, and no cleanup errors were reported for the passing cases. Passing case durations ranged from 218.97 to 353.18 seconds, totaling approximately 12 hours and 26 minutes of sequential case execution. The 160 passing archives compressed 226.8 GB of Ducktape artifacts to 920.1 MB. The audit checked archive presence and recorded sizes; the runner verified file hashes when creating each archive.
 
 Results are retained in `results/20270101T051415Z-b73fe9/`, `results/20270101T051850Z-e12491/`, `results/20270101T102139Z-e94493/`, `results/20270101T102611Z-7247b8/`, `results/20270101T153135Z-9cd289/`, `results/20270101T182818Z-2193a0/`, `results/20270101T183203Z-fceada/`, `results/20270101T183635Z-98807e/`, `results/20270101T184200Z-79d468/` and `results/20270101T184600Z-58878e/`. All 594 configured suite combinations have now been executed. Of these, 590 passed at least once under normal settings and four milestone 4 reliability combinations remain unresolved.
+
+### Transaction step 8 – group-mode copying
+
+**Implementation complete. Real-broker execution pending.**
+
+The next four upstream cases are `core/group_mode_transactions_test.py::GroupModeTransactionsTest.test_transactions`. The retained Ducktape collection confirms the exact combinations of `failure_mode=clean_bounce|hard_bounce` and `bounce_target=brokers|clients` with `metadata_quorum=ISOLATED_KRAFT`. Each requests ten workers. The workload uses three replicated brokers and one isolated controller, 100,000 seed records with nine repeating keys, nine input and output partitions and three Java transactional copiers. The copiers subscribe to the input topic in a shared classic consumer group, copy records to their original partition in transactions of up to 750 records, randomly abort transactions and include group member metadata in their offset commits. Both read-committed verifying consumers read the output, one during copying and the other afterward.
+
+#### Upstream assertion input correction
+
+The pinned test file has two defects that must be resolved to obtain independent per-partition correctness evidence:
+
+- `VerifiableProducer.acked_by_partition` is keyed by `TopicPartition(topic, partition)`, while the test's final loop checks membership using integer partition IDs. All partitions would be skipped. Convert the map keys to `tp.partition` as the original test returns the seeded values.
+- The duplicate and order assertions reference `input_messages`, `output_messages` and `concurrently_consumed_messages` without defining them. Bind these names to the existing lists for the current partition immediately before the original assertions.
+
+The runner checks the exact original file SHA-256 (`3e92e442b24b5fac1e3d4112a5c4510d55f619740994c7ddf45ce152e35107b1`) before preparing this correction. The corrected SHA-256 is `7cd7a1a42a5e10bf3f69460e39d945fbe59a89099b302d353de66de88d47f419`. Static comparison of the parsed Python source verified that all 11 upstream `assert` statements have identical ASTs before and after the correction. The workload, fault logic, parameters, assertion expressions and error messages are preserved. The runner mounts only the corrected test file over the original driver path, read-only, and retains `group_mode_transactions_test.py`, `upstream-test.patch` and both source hashes in the case result. The host checkout is unchanged. Any different source hash requires review before execution. The Java references use the exact same correction as the aiokafka combinations.
+
+#### Applicability and evidence
+
+The existing aiokafka seed producer supports the upstream idempotent and repeating-key options. The console consumer adapter now accepts the upstream `--property print.partition=true` option and emits `Partition:<id>\t<value>` using the partition of each actual consumed record. The original validator and partition assertions evaluate those records. The group-mode copier requires `sendOffsetsToTransaction` with the current group member ID and generation. The pinned aiokafka API accepts only a group ID. Substituting it for the group-mode copier would lose the upstream membership-fencing contract and is unsupported in all 16 such matrix entries.
+
+In addition to the upstream assertions, the runner requires both verifying streams to deliver exactly 100,000 partition-tagged records with matching per-partition counts. When using the aiokafka seed producer, its real per-partition acknowledgements must match those counts and there must be no send errors. The three distinct copier workers must start with `--input-partition -1`, `--use-group-metadata` and `--group-mode`, complete the copy, and show actual v1 transactional offset staging with positive group generations and nonempty member IDs from the expected group. Staged membership must match successful group synchronization in each Java copier log. Each worker must provide its own membership evidence and stage offsets. In copier-bounce cases at least one signalled and restarted worker must demonstrate a new member ID. Existing successful commit and abort, real signal, broker restart, fault overlap, topology, adapter participation and archive verification requirements continue to apply. Missing or contradictory evidence makes an upstream PASS inconclusive.
+
+Offline reclassification of the retained CLI-verified collection in `results/20270101T191547Z-inventory-960e2f/` matched all four profiles, including the original source hash for every case. The full inventory remains 1,028 upstream cases and 3,564 matrix combinations, now with 610 configured combinations across 161 profiles. All 29 local unit tests passed, including the group-mode applicability, fault and membership, and partition delivery checks. No system scenarios have been launched for this step.
+
+#### Planned execution
+
+| Seed producer | Verifying consumers | Copier | Cases | Coverage |
+| --- | --- | --- | ---: | --- |
+| Java | Java | Java | 4 | Reference |
+| Java | aiokafka | Java | 4 | Target consumer |
+| aiokafka | Java | Java | 4 | Supporting producer |
+| aiokafka | aiokafka | Java | 4 | Target consumer and supporting producer |
+| Total | | | 16 | |
+
+Run the four Java references first and inspect the assertion correction, actual group assignment and offset staging evidence and fault overlap before proceeding. Keep the existing worker memory limits (1,200 MiB per worker, 800 MiB driver) and serial execution. The larger group-mode workload and three JVM copiers need resource measurement in the reference batch. The previous transaction runs used up to nine workers and provide a starting point for the ten-worker case; the new peak and timing are pending. The exact commands can be derived from the runner catalog as follows. On macOS, prefix the Python invocation with `caffeinate -i` to keep the machine awake.
+
+```bash
+python3 - ../aiokafka <<'PY'
+import subprocess
+import sys
+from run_suite import TESTS
+
+profiles = [name for name in TESTS if name.startswith('group-mode-transactions-')]
+base = [sys.executable, 'run_suite.py', '--aiokafka-source', sys.argv[1],
+        '--aiokafka-ref', 'b307235066732c28d3a0a09e4c710837575832fc',
+        '--transactional-copier', 'java']
+args = [arg for name in profiles for arg in ('--test', name)]
+for producer, consumer in (('java', 'java'), ('java', 'aiokafka'),
+                           ('aiokafka', 'java'), ('aiokafka', 'aiokafka')):
+    subprocess.run(base + args + ['--producer', producer, '--consumer', consumer], check=True)
+PY
+```
+
+The first batch is the Java baseline and `check=True` stops the sequence on a failure or inconclusive result, allowing investigation before proceeding. Preserve each attempt and review the new scenario's resource usage before broadening coverage. The remaining transaction methods concern mixed broker versions, broker upgrades and transactional producer benchmarks.
