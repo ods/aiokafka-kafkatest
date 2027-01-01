@@ -24,7 +24,7 @@ python3 run_suite.py \
   --aiokafka-ref b307235066732c28d3a0a09e4c710837575832fc
 ```
 
-By default this runs all configured profiles. Group scenarios run with a Java producer and both consumer implementations, and replication and partition reassignment scenarios run with all four client combinations. Docker builds and the downloaded suite are cached. Repeat `--test` to select specific profiles. `--timeout` sets the per-case test deadline in seconds (default 600).
+By default this runs all configured profiles. Group scenarios run with a Java producer and both supported consumer implementations, and replication and partition reassignment scenarios run with all four client combinations. Transaction scenarios use both seed producers and supported verifying consumers, with the Java copier by default. Docker builds and the downloaded suite are cached. Repeat `--test` to select specific profiles. `--timeout` sets the per-case test deadline in seconds (default 600).
 
 On macOS, prefix the runner command with `caffeinate -i` to prevent idle system sleep for the duration of a run. Host suspension can interrupt Docker workloads and distort recovery timing. Per-case results record the maximum interval between resource samples to help identify such interruptions.
 
@@ -180,6 +180,18 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
 
 The 32 combined-KRaft profiles support 160 configured combinations, including 32 Java references and 128 with aiokafka substitutions. The eight group-ID transaction-v1 cases support all eight client combinations each. The 24 group-metadata or v2 cases support four combinations each with the Java copier. All 160 combinations passed real-broker validation, including shutdown of the sole controller while copying was active and its subsequent restart in every broker-bounce case. Together with isolated KRaft, all 320 configured classic-group transaction combinations have passed. See [VALIDATION.md](VALIDATION.md) for the results and fault timing.
 
+Append `-consumer-protocol` to any classic-group transaction profile (after `-combined-kraft` where applicable) to select the corresponding KIP-848 case. The upstream group protocol parameter applies to the two read-committed verifying consumers. They require Java because the pinned aiokafka client implements classic group membership. The seed producer and the group-ID transaction-v1 assigned-partition copier can still use aiokafka.
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka \
+  --test transactions-multipartition-broker-hard-bounce-combined-kraft-consumer-protocol \
+  --producer both --consumer java --transactional-copier both
+```
+
+With `--consumer both`, the runner includes the aiokafka verifying consumers in supported profiles and selects Java for the KIP-848 profiles. An explicit `--consumer aiokafka` selection covering any KIP-848 profile is rejected before setup. A passing KIP-848 result requires the effective Java consumer configuration and a stable positive-epoch membership transition for each actual verifying consumer. The existing upstream delivery assertions, copier checks and fault evidence still apply.
+
+There are 64 new KIP-848 profiles with 160 supported combinations, including 64 Java references, 64 aiokafka seed-producer-only combinations, and 32 aiokafka transactional-copier combinations. The latter exercise transactional copying observed by consumers using the newer protocol. Validation of the new matrix is pending. See [VALIDATION.md](VALIDATION.md) for the full selection and expected coverage.
+
 ## Full-suite inventory
 
 The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
@@ -205,7 +217,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 434 entries across 93 profiles, including 320 entries for 64 classic-group transaction cases in both KRaft topologies. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 594 entries across 157 profiles, including 480 entries for all 128 parameterizations of `TransactionsTest.test_transactions` in both KRaft topologies. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 

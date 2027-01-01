@@ -507,4 +507,60 @@ The final audit matched all 160 combinations to the configured catalog, checked 
 
 Results are retained in `results/20261231T060116Z-759da2/`, `results/20261231T083336Z-4b4441/`, `results/20261231T110615Z-023339/`, `results/20261231T144840Z-fe7311/`, `results/20261231T145246Z-16f055/`, `results/20261231T155033Z-e6aac3/` and `results/20261231T182341Z-3170b7/`. The third directory also retains the superseded infrastructure failure.
 
-All 320 configured classic-group `TransactionsTest.test_transactions` combinations across isolated and combined KRaft have passed. All 434 configured combinations across the suite have now been executed, with 430 passing at least once under normal settings and four unresolved milestone 4 reliability combinations. The newer consumer group protocol, group-mode transactional copying, mixed broker versions, upgrades and transactional producer benchmarks remain outside the configured transaction coverage.
+All 320 configured classic-group `TransactionsTest.test_transactions` combinations across isolated and combined KRaft have passed. At the end of this step, all 434 configured combinations across the suite had executed, with 430 passing at least once under normal settings and four unresolved milestone 4 reliability combinations.
+
+### KIP-848 verifying consumers
+
+The seventh transaction step configures the 64 remaining `TransactionsTest.test_transactions` parameterizations. The upstream `group_protocol=consumer` parameter reaches only the concurrent and final `ConsoleConsumer` services through `consumer_group.maybe_set_group_protocol`. Both explicitly request `group.protocol=consumer` and `read_committed`. The upstream `create_and_start_copiers` call does not receive the group protocol parameter. `TransactionalMessageCopier` uses manual partition assignment in this method, with separate transactional IDs, a shared group ID and the existing group-metadata and transaction-v2 options. The seed producer contract is unchanged.
+
+The pinned aiokafka revision `b307235066732c28d3a0a09e4c710837575832fc` uses `JoinGroup`, `SyncGroup` and classic `Heartbeat` requests in its consumer group coordinator. It has no KIP-848 consumer group membership implementation. The console consumer adapter explicitly requires classic groups. Therefore both verifying consumers remain Java in every new executable combination. The assigned-partition aiokafka copier remains applicable when both `use_group_metadata` and `use_transactions_v2` are false, independently of the verifying consumers' group protocol. Group-metadata copier substitutions remain unsupported and the compatibility of the legacy copier with a transaction-v2 broker remains under review.
+
+| Group-metadata API | Transaction protocol | Cases | Configured | Unsupported | Needs review |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Disabled | v1 | 16 | 64 | 64 | 0 |
+| Enabled | v1 | 16 | 32 | 96 | 0 |
+| Disabled | v2 | 16 | 32 | 64 | 32 |
+| Enabled | v2 | 16 | 32 | 96 | 0 |
+| Total | | 64 | 160 | 320 | 32 |
+
+The configured matrix comprises 32 isolated-KRaft and 32 combined-KRaft profiles. Each retains the original nine-worker allocation, 33,333 or 100,000 record workload, upstream clean or hard broker/copier bounces, and delivery assertions. Each supported implementation of the transactional copier can be paired with either seed producer. Every Java-only case is a reference. Seed-producer-only substitutions are supporting coverage, since they supply the workload and the Java copier and consumers perform the transaction and membership operations. The 32 aiokafka-copier combinations exercise transactional behavior as a target role, with the outputs independently observed by Java KIP-848 consumers. The 352 blocked combinations remain in the inventory, including all 256 combinations that select aiokafka as the verifying consumer. This step provides interoperability evidence with KIP-848 consumers and leaves direct aiokafka KIP-848 membership coverage unsupported.
+
+The runner reads the actual `console_consumer.log` of each verifying consumer and records its effective `group.id`, `group.protocol` and `isolation.level`, together with positive member epochs from `ConsumerMembershipManager` transitions to `STABLE`. Reports must identify the concurrent and final consumer workers separately, match the workers that delivered records, and show both configured in the expected read-committed consumer protocol with stable membership. The copier command must continue to use assigned partitions. These checks complement the existing upstream delivery, per-copier transaction, protocol and fault evidence. Missing or contradictory group protocol evidence makes an upstream PASS inconclusive. The readers support both live and archived logs, and the previous classic-group acceptance checks and saved results are preserved.
+
+The retained CLI-verified Kafka 4.1.1 collection was reclassified offline in `results/20270101T050705Z-inventory-5b400f/`. It contains all 64 new cases and 160 configured entries, bringing the totals to 157 profiles and 594 configured combinations across the unchanged 1,028 upstream cases and 3,564 matrix entries. All 128 parameterizations of this upstream method now have configured runner paths. No new unit or system tests have been executed for step 7. The previous 430 passing outcomes and four unresolved milestone 4 combinations remain the recorded execution history.
+
+#### Planned execution
+
+| Seed producer | Verifying consumers | Copier | Cases | Coverage |
+| --- | --- | --- | ---: | --- |
+| Java | Java | Java | 64 | Reference |
+| aiokafka | Java | Java | 64 | Supporting producer |
+| Java | Java | aiokafka | 16 | Target copier |
+| aiokafka | Java | aiokafka | 16 | Target copier and supporting producer |
+| Total | | | 160 | |
+
+Run the local checks first, then the Java reference batch, then the remaining two batches with the pinned client and existing Kafka defaults. The script below derives the exact profile selections from the runner catalog. `check=True` stops before the next batch if the current one returns a failure, allowing the saved evidence to be assessed before continuing. On macOS `caffeinate -i` can be placed before `python3` for the system-test run.
+
+```bash
+python3 -m unittest discover -s tests
+
+python3 - ../aiokafka <<'PY'
+import subprocess
+import sys
+from run_suite import TESTS, supports_aiokafka_copier
+
+profiles = [name for name in TESTS if name.endswith('-consumer-protocol')]
+copier_profiles = [name for name in profiles if supports_aiokafka_copier(name)]
+base = [sys.executable, 'run_suite.py', '--aiokafka-source', sys.argv[1],
+        '--aiokafka-ref', 'b307235066732c28d3a0a09e4c710837575832fc',
+        '--consumer', 'java']
+
+for selected, producer, copier in ((profiles, 'java', 'java'),
+                                   (profiles, 'aiokafka', 'java'),
+                                   (copier_profiles, 'both', 'aiokafka')):
+    args = [arg for name in selected for arg in ('--test', name)]
+    subprocess.run(base + args + ['--producer', producer, '--transactional-copier', copier], check=True)
+PY
+```
+
+After execution, report the three coverage categories separately and preserve any failed or inconclusive results. Group-mode transactional copying, mixed broker versions, broker upgrades and transactional producer benchmarks remain to be configured.
