@@ -231,7 +231,7 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
   --producer java --consumer java --transactional-copier java
 ```
 
-All 32 supported combinations are configured and awaiting real-broker execution. Group-metadata-based transactional offset commits remain unsupported for the aiokafka copier.
+All 32 supported combinations passed against real brokers. Group-metadata-based transactional offset commits remain unsupported for the aiokafka copier.
 
 ## Full-suite inventory
 

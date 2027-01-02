@@ -649,7 +649,7 @@ Results are retained in `results/20270101T191848Z-1543d0/`, `results/20270101T19
 
 ### Transaction step 9 – mixed broker versions
 
-**Implementation prepared. Unit and real-broker validation pending.**
+**All 32 supported combinations passed against real brokers.**
 
 The upstream `core/transactions_mixed_versions_test.py::TransactionsMixedVersionsTest.test_transactions_mixed_versions` has eight collected, non-ignored parameterizations. Each requests eight workers, `metadata_quorum=ISOLATED_KRAFT` and `group_protocol=None`, which leaves the console consumer's group protocol at its classic default. The older releases are 4.0.0, 3.9.1, 3.8.1, 3.7.2, 3.6.2, 3.5.2, 3.4.1 and 3.3.2. The test creates three brokers and one isolated controller at the old version, then selects the current Kafka version for the first broker. The exact upstream test source is mounted read-only and its assertions are unchanged.
 
@@ -661,11 +661,11 @@ The pinned aiokafka producer supports the idempotent seed workload, and aiokafka
 
 The provisioning code uses the same Scala artifacts as the pinned upstream `tests/docker/Dockerfile` (Scala 2.12 for the 3.x releases and 2.13 for 4.0.0). `historical_kafka.py` downloads the release and its published SHA-512 checksum from `https://archive.apache.org/dist/kafka/` using `curl`. It verifies the archive before caching it and rechecks the digest on reuse. A checksum mismatch stops preparation. Downloads, checksums and derived Docker images are cached per historical version, so only the selected historical release is added to the existing current worker image for each case. The derived image places the old binaries at `/opt/kafka-<version>`, the location expected by the unmodified upstream path resolver. Historical broker processes have their own container filesystem, as in the existing runner.
 
-The run inputs record the distribution URL, SHA-512 digest, version, Scala artifact name, source hashes and derived image ID. Historical image build logs are retained separately. The Java references must establish actual interoperability and successful provisioning of each selected release. These downloads and image builds have yet to be exercised.
+The run inputs record the distribution URL, SHA-512 digest, version, Scala artifact name, source hashes and derived image ID. Historical image build logs are retained separately. The Java references must establish actual interoperability and successful provisioning of each selected release. All eight historical downloads and image builds completed during validation.
 
 The scenario-specific driver observes the actual topic descriptions immediately after the upstream service creates them, before seeding, and saves the raw responses in `mixed-version-topics.json`. The runner checks each process's role, node ID and installation path from the startup trace against the real `Kafka version` lines in server stdout. Kafka 4.1.1 must run on broker 1 and the selected older release on brokers 2 and 3 and the isolated controller. Both input and output must have broker 1 as leader and replicas 1, 2 and 3 in sync, and all 50 transaction-state partitions must have broker 3 as leader with reversed replica order and all three replicas in sync. The copier's transaction coordinator log must identify that same older broker. These checks complement the upstream delivery assertions and existing adapter participation, transaction-v1 protocol, successful commit and abort, copier completion and topology evidence. The runner requires the single expected lifetime for each Kafka process and copier, with both verifying consumer workers and the seed producer present. Missing or contradictory evidence makes an upstream PASS inconclusive. The short workload can complete before the concurrent consumer joins, so the recorded process order identifies overlap where present.
 
-Offline reclassification of the existing CLI-verified collection in `results/20270101T212100Z-inventory-c16331/` matched all eight cases. The full inventory remains 1,028 upstream cases and 3,564 matrix combinations, now with 642 configured combinations across 169 profiles. The mixed-version block has 32 configured combinations and 32 unsupported aiokafka copier substitutions. Local regression checks have been added for the matrix, historical checksum/cache behavior and version, leader, coordinator and lifecycle evidence. Their execution is pending with the Java references and aiokafka batches.
+Offline reclassification of the existing CLI-verified collection in `results/20270101T212100Z-inventory-c16331/` matched all eight cases. The full inventory remains 1,028 upstream cases and 3,564 matrix combinations, now with 642 configured combinations across 169 profiles. The mixed-version block has 32 configured combinations and 32 unsupported aiokafka copier substitutions. Local regression checks have been added for the matrix, historical checksum/cache behavior and version, leader, coordinator and lifecycle evidence. All 32 local unit checks passed before the Java references and aiokafka batches.
 
 #### Planned execution
 
@@ -699,3 +699,15 @@ PY
 ```
 
 Inspect the Java results and actual historical topology evidence before the substitutions. Keep failures and inconclusive attempts with their diagnostics and resolve provisioning or adapter issues independently. The next transaction steps cover rolling broker upgrades and transactional producer benchmarks.
+
+#### Results
+
+All 32 combinations passed against the pinned aiokafka revision and Kafka 4.1.1, including eight Java references and 24 combinations involving aiokafka. All eight Java references ran and passed before the aiokafka batches. All 32 local unit checks passed before the system run. No integration attempts failed or required a retry.
+
+The final audit matched each producer, consumer and historical broker version to exactly one passing result. It rechecked the recorded process lifetimes, actual broker versions, topic placement, transaction coordinator, transactional protocol, participation and delivery evidence. Both consumers received 1,000 records in every case. Each of the 16 aiokafka producers acknowledged all 1,000 records without send errors. Each case recorded successful commits and 74–116 aborts. The upstream assertions verified equality and absence of duplicate output records. The transaction copier remained Java in all cases because the pinned aiokafka client lacks group-metadata-based transactional offset commits.
+
+The largest sampled aggregate container memory was 2,116.2 MiB and the longest sample interval was 4.19 seconds. Cases took 267.65–288.33 seconds each, totaling about 146.3 minutes of sequential case execution. The 32 archives occupy 103.0 MB, down from 3.45 GB of source artifacts. The audit checked archive and manifest presence and matching recorded archive sizes. The runner verified individual archived file hashes when creating each archive. No cleanup errors were reported.
+
+This test exercises a static mixed-version cluster, with input and output leaders on the current broker and the transaction coordinator on an older broker. It does not inject a broker failure or perform a rolling upgrade. Those behaviors require separate scenarios. The snapshot verifies the topic leadership before the copy, and the copier log verifies the transaction coordinator it actually discovered.
+
+Results are retained in `results/20270101T214417Z-62e82d/`, `results/20270101T222304Z-83c255/`, `results/20270101T230005Z-1607f3/` and `results/20270101T233713Z-7ef63c/`. All 642 configured combinations have executed, and 638 have passed at least once under normal settings. Four milestone 4 reliability combinations remain unresolved.
