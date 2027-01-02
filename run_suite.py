@@ -29,6 +29,7 @@ GROUP_MODE_TRANSACTION_FILE = "core/group_mode_transactions_test.py"
 GROUP_MODE_TRANSACTION = GROUP_MODE_TRANSACTION_FILE + "::GroupModeTransactionsTest.test_transactions"
 GROUP_MODE_SOURCE_SHA256 = "3e92e442b24b5fac1e3d4112a5c4510d55f619740994c7ddf45ce152e35107b1"
 MIXED_VERSION_TRANSACTION = "core/transactions_mixed_versions_test.py::TransactionsMixedVersionsTest.test_transactions_mixed_versions"
+UPGRADE_TRANSACTION = "core/transactions_upgrade_test.py::TransactionsUpgradeTest.test_transactions_upgrade"
 TESTS = {
     "smoke": (
         "client/pluggable_test.py::PluggableConsumerTest.test_start_stop",
@@ -145,10 +146,18 @@ for version in HISTORICAL_VERSIONS:
         MIXED_VERSION_TRANSACTION, 8,
         {"metadata_quorum": "ISOLATED_KRAFT", "old_kafka_version": version, "group_protocol": None},
     )
+    TESTS[f"upgrade-transactions-{version}"] = (
+        UPGRADE_TRANSACTION, 8,
+        {"metadata_quorum": "ISOLATED_KRAFT", "from_kafka_version": version, "group_protocol": None},
+    )
 
 
 def is_mixed_version_transaction(test_name):
     return TESTS[test_name][0] == MIXED_VERSION_TRANSACTION
+
+
+def is_upgrade_transaction(test_name):
+    return TESTS[test_name][0] == UPGRADE_TRANSACTION
 
 
 def is_group_mode_transaction(test_name):
@@ -156,7 +165,7 @@ def is_group_mode_transaction(test_name):
 
 
 def is_transaction(test_name):
-    return (is_group_mode_transaction(test_name) or is_mixed_version_transaction(test_name)
+    return (is_group_mode_transaction(test_name) or is_mixed_version_transaction(test_name) or is_upgrade_transaction(test_name)
             or TESTS[test_name][0] == TESTS["transactions-ordered-broker-bounce"][0])
 
 
@@ -176,7 +185,7 @@ def supports_aiokafka_copier(test_name):
     params = TESTS[test_name][2]
     # The upstream group_protocol parameter applies to the verifying consumers.
     # The copier always uses assigned partitions in this test method.
-    return (is_transaction(test_name) and not is_group_mode_transaction(test_name) and not is_mixed_version_transaction(test_name)
+    return (TESTS[test_name][0] == TESTS["transactions-ordered-broker-bounce"][0]
             and not (params["use_group_metadata"] or params["use_transactions_v2"]))
 
 
@@ -196,6 +205,8 @@ def transaction_workload(test_name):
         return (9, 100000)
     if is_mixed_version_transaction(test_name):
         return (1, 1000)
+    if is_upgrade_transaction(test_name):
+        return (1, 4500)
     return (1, 33333) if TESTS[test_name][2]["check_order"] else (2, 100000)
 
 
@@ -535,6 +546,8 @@ def read_fault_evidence(directory):
                                r".*? --input-partition (-?\d+)\b")
     copier_finish = re.compile(r"\b(copier-\d+) : Finished message copy")
     kill = re.compile(r"\S+@(\S+): Running ssh command: kill -([1-9]\d*) (\d+)\s*$")
+    feature_upgrade = re.compile(r"\S+@(\S+): Running ssh command: /opt/kafka-dev/bin/kafka-features\.sh\s+"
+                                 r"--bootstrap-server \S+\s+upgrade\s+(--metadata \S+|--feature transaction\.version=\d+)\s*$")
     events = []
     roles = {}
     copier_starts = {}
@@ -592,6 +605,12 @@ def read_fault_evidence(directory):
             worker, sig, pid = match.groups()
             events.append({"event": "signal", "role": roles.get(worker, "other"), "worker": worker,
                            "signal": int(sig), "pid": int(pid), "teardown": teardown, "log": line})
+        if match := feature_upgrade.search(line):
+            worker, command = match.groups()
+            feature, level = ("metadata.version", command.split()[1]) if command.startswith("--metadata ") else (
+                "transaction.version", command.split("=", 1)[1])
+            events.append({"event": "feature_upgrade", "role": "kafka", "worker": worker,
+                           "feature": feature, "level": level, "teardown": teardown, "log": line})
     return events
 
 
@@ -636,6 +655,7 @@ def verified_transaction_faults(test_name, active):
     params = TESTS[test_name][2]
     expected_signal = 9 if params.get("failure_mode") == "hard_bounce" else 15
     mixed = is_mixed_version_transaction(test_name)
+    upgrade = is_upgrade_transaction(test_name)
     copier_events = [event for event in active if event["role"] == "transactional_copier"]
     copier_starts = [event for event in copier_events if event["event"] == "start"]
     kafka_events = [event for event in active if event["role"] == "kafka"]
@@ -675,7 +695,7 @@ def verified_transaction_faults(test_name, active):
         if partition != (-1 if group_mode else int(transactional_id.split("-")[1])):
             return False
         if any(event.get("transactional_id") != transactional_id or event.get("input_partition") != partition
-               or event.get("use_group_metadata", False) != params.get("use_group_metadata", group_mode or mixed)
+               or event.get("use_group_metadata", False) != params.get("use_group_metadata", group_mode or mixed or upgrade)
                or event.get("group_mode", False) != group_mode
                for event in starts):
             return False
@@ -690,6 +710,8 @@ def verified_transaction_faults(test_name, active):
         if worker_restarts > 3:
             return False
         copy_intervals.append((active.index(stream[0]), active.index(stream[-1])))
+    if upgrade:
+        return not restarts and verified_upgrade_sequence(test_name, active, kafka_events, copy_intervals[0])
     # In combined KRaft the controller shares a process with one broker, so
     # bouncing all three brokers also restarts the only controller.
     bounced_brokers = brokers if params.get("bounce_target") == "brokers" else set()
@@ -714,6 +736,55 @@ def verified_transaction_faults(test_name, active):
     # At least one copier must be active at the first broker failure.
     first_failure = active.index(kafka_signals[0])
     return any(start < first_failure < finish for start, finish in copy_intervals)
+
+
+def verified_upgrade_sequence(test_name, active, kafka_events, copy_interval):
+    """Check both rolling restart rounds and the intervening feature upgrades."""
+    old = TESTS[test_name][2]["from_kafka_version"]
+    initial = kafka_events[:4]
+    if len(initial) != 4 or any(event["event"] != "start" or event.get("kafka_install") != old for event in initial):
+        return False
+    by_id = {event.get("node_id"): event for event in initial}
+    if set(by_id) != {1, 2, 3, 3001} or len({event["worker"] for event in initial}) != 4:
+        return False
+    if any(by_id[node]["process_roles"] != (["controller"] if node == 3001 else ["broker"]) for node in by_id):
+        return False
+
+    def restart(node_id):
+        worker = by_id[node_id]["worker"]
+        return [("signal", worker, 15), ("start", worker, node_id, "dev")]
+
+    expected = [entry for node_id in (3001, 1, 2, 3) for entry in restart(node_id)]
+    expected += [("feature_upgrade", by_id[1]["worker"], "metadata.version", "4.1-IV1"),
+                 ("feature_upgrade", by_id[1]["worker"], "transaction.version", "2")]
+    expected += [entry for node_id in (1, 2, 3) for entry in restart(node_id)]
+    observed = []
+    for event in kafka_events[4:]:
+        kind, worker = event["event"], event["worker"]
+        if kind == "signal":
+            observed.append((kind, worker, event["signal"]))
+        elif kind == "start":
+            observed.append((kind, worker, event.get("node_id"), event.get("kafka_install")))
+        elif kind == "feature_upgrade":
+            observed.append((kind, worker, event["feature"], event["level"]))
+        else:
+            return False
+    if observed != expected:
+        return False
+
+    producer_starts = [i for i, event in enumerate(active) if event["role"] == "producer" and event["event"] == "start"]
+    consumers = [i for i, event in enumerate(active) if event["role"] == "consumer" and event["event"] == "start"]
+    start, finish = copy_interval
+    first_stop = active.index(kafka_events[4])
+    last_start = active.index(kafka_events[-1])
+    if (len(producer_starts) != 1 or len(consumers) != 2
+            or not active.index(initial[-1]) < producer_starts[0] < start < consumers[0] < first_stop < finish
+            or not max(finish, last_start) < consumers[1]):
+        return False
+    concurrent = active[consumers[0]]["worker"]
+    stops = [i for i, event in enumerate(active) if event["role"] == "consumer" and event["event"] == "signal"
+             and event["worker"] == concurrent and event["signal"] == 15]
+    return len(stops) == 1 and max(finish, last_start) < stops[0] < consumers[1]
 
 
 def verified_console_delivery(test_name, evidence, events):
@@ -845,6 +916,52 @@ def verified_mixed_version_evidence(test_name, topology, events, delivery, evide
             and ("producer" not in evidence or not evidence["producer"]["send_errors"]))
 
 
+def read_upgrade_evidence(directory):
+    """Associate the actual Kafka version with each completed server startup."""
+    version_line = re.compile(r"Kafka version: (\d+\.\d+\.\d+) \(org\.apache\.kafka\.common\.utils\.AppInfoParser\)")
+    started_line = re.compile(r"\[KafkaRaftServer nodeId=(\d+)\] Kafka Server started \(kafka\.server\.KafkaRaftServer\)")
+    servers = {}
+    for file, stream in evidence_files(directory, "server-start-stdout-stderr.log"):
+        if file.parent.name in servers:
+            raise ValueError(f"multiple Kafka startup logs for {file.parent.name}")
+        starts = servers.setdefault(file.parent.name, [])
+        version = None
+        for line in stream:
+            if match := version_line.search(line):
+                version = match[1]
+            if match := started_line.search(line):
+                starts.append({"node_id": int(match[1]), "version": version})
+                version = None
+    snapshot = directory / "upgrade-features.json"
+    features = json.loads(snapshot.read_text()) if snapshot.exists() else {}
+    return {"server_startups": servers, "feature_snapshot": features}
+
+
+def verified_upgrade_evidence(test_name, upgrade, events, delivery, evidence):
+    old = TESTS[test_name][2]["from_kafka_version"]
+    active = [event for event in events if not event["teardown"]]
+    expected = {}
+    for event in active:
+        if event["role"] == "kafka" and event["event"] == "start":
+            version = {old: old, "dev": "4.1.1"}.get(event.get("kafka_install"))
+            if version is None:
+                return False
+            expected.setdefault(event["worker"], []).append({"node_id": event.get("node_id"), "version": version})
+    if len(expected) != 4 or upgrade["server_startups"] != expected:
+        return False
+    consumers = [event["worker"] for event in active if event["role"] == "consumer" and event["event"] == "start"]
+    snapshot = upgrade["feature_snapshot"]
+    if (len(consumers) != 2 or set(consumers) != delivery.keys() or snapshot.get("error")
+            or snapshot.get("worker") != consumers[1]):
+        return False
+    features = re.findall(r"^Feature:\s+(\S+)[^\n]*?\bFinalizedVersionLevel:\s+(\S+)",
+                          snapshot.get("description", ""), re.MULTILINE)
+    return (len(dict(features)) == len(features)
+            and dict(features).get("metadata.version") == "4.1-IV1"
+            and dict(features).get("transaction.version") == "2"
+            and ("producer" not in evidence or not evidence["producer"]["send_errors"]))
+
+
 def read_transaction_outcomes(directory):
     outcomes = {"committed": 0, "aborted": 0}
     pattern = re.compile(r"Received transactional response EndTxnResponseData\([^)]*errorCode=0,.*?\).*?for request EndTxnRequestData\([^)]*committed=(true|false)\)")
@@ -871,6 +988,18 @@ def read_java_transaction_protocols(directory):
 def verified_java_transaction_protocol(test_name, protocols, events):
     workers = {event["worker"] for event in events if event["role"] == "transactional_copier"
                and event["event"] == "start" and not event["teardown"]}
+    if is_upgrade_transaction(test_name):
+        if len(workers) != 1 or workers != protocols.keys():
+            return False
+        # Copying begins on the old transaction protocol. It can finish during
+        # the binary roll, before transaction.version is raised to 2.
+        active = [event for event in events if not event["teardown"]]
+        upgrades = [i for i, event in enumerate(active) if event["event"] == "feature_upgrade"
+                    and event["feature"] == "transaction.version"]
+        finishes = [i for i, event in enumerate(active) if event["event"] == "copy_finished"]
+        counts = next(iter(protocols.values()))
+        return (counts["v1"] > 0 and len(upgrades) == len(finishes) == 1
+                and (counts["v2"] == 0 or upgrades[0] < finishes[0]))
     expected, other = ("v2", "v1") if TESTS[test_name][2].get("use_transactions_v2") else ("v1", "v2")
     return (len(workers) == transaction_copier_count(test_name) and workers == protocols.keys()
             and all(counts[expected] > 0 and counts[other] == 0 for counts in protocols.values()))
@@ -1139,6 +1268,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
     directory.mkdir()
     group_mode = is_group_mode_transaction(test_name)
     mixed_version = is_mixed_version_transaction(test_name)
+    upgrade = is_upgrade_transaction(test_name)
     source_mount = []
     upstream_test_patch = None
     if group_mode:
@@ -1184,6 +1314,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                               "--env", "KAFKATEST_FIX_ISOLATED_TRANSACTION_VERSION=1"]
         if mixed_version:
             console_bridge += ["--env", "KAFKATEST_OBSERVE_MIXED_VERSION_TOPICS=1"]
+        if upgrade:
+            console_bridge += ["--env", "KAFKATEST_OBSERVE_UPGRADE_FEATURES=1"]
         docker.checked("run", "-d", "--init", "--network", network, "--name", driver, *console_bridge,
                        "--mount", f"type=bind,src={ROOT / 'adapters'},dst=/adapters,readonly",
                        "--memory", "800m", "--memory-swap", "800m",
@@ -1254,6 +1386,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
         group_mode_delivery = {}
         java_group_mode_membership = {}
         mixed_version_evidence = {}
+        upgrade_evidence = {}
         try:
             upstream = read_upstream_result(directory, test_path, parameters)
             fault_evidence = read_fault_evidence(directory)
@@ -1266,6 +1399,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                     transaction_delivery = read_transaction_delivery(directory)
                 if mixed_version:
                     mixed_version_evidence = read_mixed_version_evidence(directory)
+                if upgrade:
+                    upgrade_evidence = read_upgrade_evidence(directory)
                 if parameters.get("group_protocol") == "consumer":
                     java_consumer_group_protocols = read_java_consumer_group_protocols(directory)
                 if transactional_copier == "aiokafka":
@@ -1295,6 +1430,9 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             elif mixed_version and not verified_mixed_version_evidence(test_name, mixed_version_evidence, fault_evidence,
                                                                       transaction_delivery, evidence):
                 status = "inconclusive"
+            elif upgrade and not verified_upgrade_evidence(test_name, upgrade_evidence, fault_evidence,
+                                                          transaction_delivery, evidence):
+                status = "inconclusive"
             elif not (verified_participation(test_name, evidence) and verified_faults(test_name, fault_evidence)
                       and verified_console_delivery(test_name, evidence, fault_evidence)
                       and (not is_transaction(test_name) or (verified_transaction_delivery(test_name, evidence, transaction_delivery)
@@ -1307,6 +1445,7 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
             status = "infrastructure_error"
         result = {"test": test_name, "client": consumer, "producer": producer, "consumer": consumer, "status": status,
                   "aiokafka_session_timeout_ms": aiokafka_session_timeout_ms if consumer == "aiokafka" else None,
+                  "timeout_seconds": timeout,
                   "ducktape_exit_code": returncode, "duration_seconds": round(time.monotonic() - started, 2),
                   "upstream": upstream, "adapter_evidence": evidence,
                   "fault_evidence": fault_evidence,
@@ -1327,6 +1466,8 @@ def run_case(docker, image, suite, test_name, producer, consumer, result_root, t
                 result["java_group_mode_membership"] = java_group_mode_membership
             if mixed_version:
                 result["mixed_version_evidence"] = mixed_version_evidence
+            if upgrade:
+                result["upgrade_evidence"] = upgrade_evidence
         write_json(directory / "result.json", result)
         try:
             result["artifact_archive"] = archive_case(directory)
@@ -1356,11 +1497,11 @@ def main():
                         help="transaction profiles only; both selects aiokafka where supported; default: java")
     parser.add_argument("--aiokafka-session-timeout-ms", type=int,
                         help="diagnostic session timeout for aiokafka VerifiableConsumer; upstream explicit settings take precedence")
-    parser.add_argument("--timeout", type=int, default=600, help="per-case timeout in seconds")
+    parser.add_argument("--timeout", type=int, help="per-case timeout in seconds (default: 1200 for transaction upgrades, 600 otherwise)")
     args = parser.parse_args()
     if not shutil.which("zstd"):
         parser.error("zstd is required to archive test artifacts")
-    if args.timeout <= 0:
+    if args.timeout is not None and args.timeout <= 0:
         parser.error("--timeout must be positive")
     tests = TESTS if not args.test or "all" in args.test else dict.fromkeys(args.test)
     if args.transactional_copier != "java" and not any(is_transaction(test) for test in tests):
@@ -1404,8 +1545,10 @@ def main():
     historical_images = {}
     for test in tests:
         case_image = image
-        if is_mixed_version_transaction(test):
-            version = TESTS[test][2]["old_kafka_version"]
+        timeout = args.timeout if args.timeout is not None else (1200 if is_upgrade_transaction(test) else 600)
+        if is_mixed_version_transaction(test) or is_upgrade_transaction(test):
+            params = TESTS[test][2]
+            version = params.get("old_kafka_version") or params["from_kafka_version"]
             if version not in historical_images:
                 historical_images[version], inputs["historical_distributions"][version] = build_historical_image(
                     docker, image, WORK / "historical-kafka", version, ROOT / "docker/Historical.Dockerfile", result_root)
@@ -1418,7 +1561,7 @@ def main():
         for producer in producers:
             for consumer in consumers_by_test[test]:
                 for copier in copiers_by_test[test]:
-                    summary.append(run_case(docker, case_image, suite, test, producer, consumer, result_root, args.timeout,
+                    summary.append(run_case(docker, case_image, suite, test, producer, consumer, result_root, timeout,
                                             args.aiokafka_session_timeout_ms, transactional_copier=copier))
                     write_json(result_root / "summary.json", summary)
     return 0 if all(case["status"] == "passed" and not case["cleanup_errors"] for case in summary) else 1

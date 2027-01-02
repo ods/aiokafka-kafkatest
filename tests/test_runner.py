@@ -12,12 +12,82 @@ from artifact_archive import archive_case
 from run_suite import (read_adapter_evidence, read_fault_evidence, read_group_mode_delivery, read_java_consumer_group_protocols,
                        read_java_group_mode_membership, verified_group_mode_delivery, verified_java_group_mode_membership,
                        read_mixed_version_evidence, verified_mixed_version_evidence,
+                       read_upgrade_evidence, verified_upgrade_evidence,
                        read_java_transaction_protocols, read_transaction_outcomes,
                        verified_console_delivery, verified_faults, verified_participation, verified_transaction_delivery,
                        verified_java_consumer_group_protocols, verified_java_transaction_protocol, verified_transactional_copier)
 
 
 class RecoveryEvidenceTest(unittest.TestCase):
+    def test_upgrade_requires_both_rolling_rounds_and_finalized_features(self):
+        profile = "upgrade-transactions-3.3.2"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            run = directory / "ducktape" / "run"
+            lines = []
+
+            def start(node_id, installation):
+                role = "controller" if node_id == 3001 else "broker"
+                worker = f"worker-{node_id}"
+                lines.extend([f"node.id={node_id}", f"process.roles={role}",
+                              f"Attempting to start KafkaService serially on ducker@{worker} with command: "
+                              f"/opt/kafka-{installation}/bin/kafka-server-start.sh /mnt/kafka/kafka.properties"])
+                log = run / worker / "server-start-stdout-stderr.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                version = "4.1.1" if installation == "dev" else installation
+                with log.open("a") as stream:
+                    stream.write(f"INFO Kafka version: {version} (org.apache.kafka.common.utils.AppInfoParser)\n"
+                                 f"INFO [KafkaRaftServer nodeId={node_id}] Kafka Server started (kafka.server.KafkaRaftServer)\n")
+
+            def restart(node_id):
+                lines.append(f"ducker@worker-{node_id}: Running ssh command: kill -15 123")
+                start(node_id, "dev")
+
+            for node_id in (3001, 1, 2, 3):
+                start(node_id, "3.3.2")
+            lines += ["Running VerifiableProducer-0-123 node 1 on seed",
+                      "Running TransactionalMessageCopier-0-123 node 1 on copier",
+                      "ducker@copier: Running ssh command: java --transactional-id copier-0 "
+                      "--consumer-group transactions-test-consumer-group --input-partition 0 --use-group-metadata",
+                      "Running ConsoleConsumer-0-123 node 1 on concurrent"]
+            restart(3001)
+            lines.append("copier-0 : Finished message copy")
+            for node_id in (1, 2, 3):
+                restart(node_id)
+            lines += ["ducker@worker-1: Running ssh command: /opt/kafka-dev/bin/kafka-features.sh "
+                      "--bootstrap-server worker-1:9092,worker-2:9092 upgrade --metadata 4.1-IV1",
+                      "ducker@worker-1: Running ssh command: /opt/kafka-dev/bin/kafka-features.sh "
+                      "--bootstrap-server worker-1:9092,worker-2:9092 upgrade --feature transaction.version=2"]
+            for node_id in (1, 2, 3):
+                restart(node_id)
+            lines += ["ducker@concurrent: Running ssh command: kill -15 456",
+                      "Running ConsoleConsumer-0-456 node 1 on verifying"]
+            (run / "test_log.debug").write_text("\n".join(lines))
+            description = "Feature: metadata.version\tSupportedMinVersion: 3.3-IV0\tSupportedMaxVersion: 4.1-IV1\tFinalizedVersionLevel: 4.1-IV1\tEpoch: 5\n"
+            description += "Feature: transaction.version\tSupportedMinVersion: 0\tSupportedMaxVersion: 2\tFinalizedVersionLevel: 2\tEpoch: 5\n"
+            (directory / "upgrade-features.json").write_text(json.dumps({"worker": "verifying", "description": description}))
+            faults = read_fault_evidence(directory)
+            upgrade = read_upgrade_evidence(directory)
+            delivery = {"concurrent": 4500, "verifying": 4500}
+            self.assertTrue(verified_faults(profile, faults))
+            self.assertTrue(verified_upgrade_evidence(profile, upgrade, faults, delivery, {}))
+            self.assertTrue(verified_transaction_delivery(profile, {}, delivery))
+            upgrade["feature_snapshot"]["description"] = description.replace("FinalizedVersionLevel: 2", "FinalizedVersionLevel: 0")
+            self.assertFalse(verified_upgrade_evidence(profile, upgrade, faults, delivery, {}))
+            upgrade["feature_snapshot"]["description"] = description
+            self.assertTrue(verified_java_transaction_protocol(profile, {"copier": {"v1": 100, "v2": 0}}, faults))
+            self.assertFalse(verified_java_transaction_protocol(profile, {"copier": {"v1": 100, "v2": 1}}, faults))
+            finish = next(event for event in faults if event["event"] == "copy_finished")
+            faults.remove(finish)
+            faults.insert(next(i for i, event in enumerate(faults) if event["event"] == "feature_upgrade") + 2, finish)
+            self.assertTrue(verified_faults(profile, faults))
+            self.assertTrue(verified_java_transaction_protocol(profile, {"copier": {"v1": 100, "v2": 1}}, faults))
+            feature = next(event for event in faults if event.get("feature") == "transaction.version")
+            faults.remove(feature)
+            self.assertFalse(verified_faults(profile, faults))
+            upgrade["server_startups"]["worker-2"].pop()
+            self.assertFalse(verified_upgrade_evidence(profile, upgrade, faults, delivery, {}))
+
     def test_mixed_version_transactions_require_actual_versions_and_placement(self):
         profile = "mixed-version-transactions-3.3.2"
         with tempfile.TemporaryDirectory() as tmp:

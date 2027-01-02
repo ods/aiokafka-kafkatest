@@ -45,9 +45,21 @@ def mixed_version_kafka_start(self, *args, **kwargs):
 
 
 def start_cmd(self, node):
+    if os.environ.get("KAFKATEST_OBSERVE_UPGRADE_FEATURES") == "1" and self.group_id == "verifying_consumer":
+        # The upstream verifier starts after the second rolling restart. Observe
+        # the finalized features from the current client on its unused worker.
+        command = f"timeout 30s {self.kafka.path.script('kafka-features.sh')} --bootstrap-server {self.kafka.bootstrap_servers()} describe"
+        evidence = {"worker": node.account.hostname, "command": command}
+        try:
+            evidence["description"] = "\n".join(line.rstrip("\r\n") for line in node.account.ssh_capture(command))
+        except Exception as exc:
+            evidence["error"] = str(exc)
+        Path("/results/upgrade-features.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    command = original_start_cmd(self, node)
+    if os.environ.get("AIOKAFKA_CONSOLE_CLIENT", "aiokafka") != "aiokafka":
+        return command
     if self.wait_until_partitions_assigned or self.jmx_object_names:
         raise ValueError("The aiokafka console adapter does not provide JMX metrics")
-    command = original_start_cmd(self, node)
     script = self.path.script("kafka-console-consumer.sh", node)
     if command.count(script) != 1:
         raise ValueError("Unexpected upstream console consumer command")
@@ -71,8 +83,11 @@ def kill_java_processes(self, match, clean_shutdown=True, allow_fail=False):
 ConsoleConsumer.logs["consumer_stdout"]["collect_default"] = True
 ConsoleConsumer.logs["consumer_stderr"]["collect_default"] = True
 
-if os.environ.get("AIOKAFKA_CONSOLE_CLIENT", "aiokafka") == "aiokafka":
+if (os.environ.get("AIOKAFKA_CONSOLE_CLIENT", "aiokafka") == "aiokafka"
+        or os.environ.get("KAFKATEST_OBSERVE_UPGRADE_FEATURES") == "1"):
     ConsoleConsumer.start_cmd = start_cmd
+
+if os.environ.get("AIOKAFKA_CONSOLE_CLIENT", "aiokafka") == "aiokafka":
     RemoteAccount.java_pids = java_pids
     RemoteAccount.kill_java_processes = kill_java_processes
 
