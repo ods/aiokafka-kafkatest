@@ -233,6 +233,22 @@ python3 run_suite.py --aiokafka-source ../aiokafka \
 
 All 32 supported combinations passed against real brokers. Group-metadata-based transactional offset commits remain unsupported for the aiokafka copier.
 
+#### Rolling broker upgrades
+
+The eight `upgrade-transactions-<version>` profiles select `TransactionsUpgradeTest.test_transactions_upgrade` for the same historical releases. The upstream workload starts all three brokers and the isolated controller on the old version, seeds 4,500 records, then copies messages transactionally while a read-committed consumer observes the output. It upgrades the controller and each broker to Kafka 4.1.1, waiting for the input and output replicas to rejoin after each restart. After raising the metadata and transaction feature levels, it restarts the brokers once more and verifies both consumer streams.
+
+The runner reuses the verified historical distributions and supports four producer and verifying-consumer combinations with the Java group-metadata copier. It checks both rolling rounds against the SSH traces and server startup logs, the final feature levels returned by Kafka's feature tool, transaction outcomes and delivery. A passing result requires the first controller shutdown to occur while copying is active, with the concurrent consumer running through the rollout. Copying can finish before activating transaction protocol v2, so the recorded protocol counts and event sequence determine whether that transition was exercised. The default per-case timeout is 1,200 seconds for these profiles.
+
+For example, select the Kafka 3.9.1 Java reference:
+
+```bash
+python3 run_suite.py --aiokafka-source ../aiokafka \
+  --test upgrade-transactions-3.9.1 \
+  --producer java --consumer java --transactional-copier java
+```
+
+All 32 supported combinations are configured and await validation. The 32 aiokafka copier substitutions remain unsupported because the upstream test requires group-metadata-based transactional offset commits. See [VALIDATION.md](VALIDATION.md) for the execution plan.
+
 ## Full-suite inventory
 
 The inventory command collects and classifies Kafka's default `tests/kafkatest/` scope inside one disposable Docker container with its network disabled. No brokers are required for collection. Ducktape 0.12.0 expands the original decorators and parameters, and the collector verifies every context against the upstream CLI. Python on the host uses only the standard library.
@@ -258,7 +274,7 @@ Each inventory contains:
 
 - `collection.json` with original Ducktape IDs, exact injected parameters, effective parameter defaults, source references and hashes, ignored cases and requested cluster size/spec. It also lists test-like helper files without cases, the Trogdor task specifications in `tests/spec` and the Python project checks in `tests/unit`.
 - `inventory.json` with the reviewed operation, role interfaces, participation, applicability reasons, capability requirements, broker and environmental prerequisites, and planned client combinations.
-- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 642 entries across 169 profiles, including 480 entries for all 128 parameterizations of `TransactionsTest.test_transactions` in both KRaft topologies, 16 entries for group-mode copying and 32 entries for mixed broker versions. Other entries retain an explicit adapter, capability, review or runner blocker.
+- `summary.json` with case counts, applicability, worker allocation, and matrix readiness. The pinned inventory has 3,564 entries, including all 1,028 Java-reference entries. The configured runner now has 674 entries across 177 profiles, including 480 entries for all 128 parameterizations of `TransactionsTest.test_transactions` in both KRaft topologies, 16 entries for group-mode copying, 32 entries for mixed broker versions and 32 entries for rolling broker upgrades. Other entries retain an explicit adapter, capability, review or runner blocker.
 
 The classification catalog in [inventory/rules.py](inventory/rules.py), with parameter-level rules in [inventory/classify.py](inventory/classify.py), was reviewed against Kafka 4.1.1 and 4.1.0. Other suite revisions can be collected and compared, and their roles remain `needs_review` until the scenario and service changes are reviewed. Unsupported client capability assessments also require rechecking when the selected aiokafka revision changes. The catalog is deliberately conservative about capabilities and Java-specific assertions. Collection can be regenerated without launching any workloads.
 

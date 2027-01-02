@@ -711,3 +711,54 @@ The largest sampled aggregate container memory was 2,116.2 MiB and the longest s
 This test exercises a static mixed-version cluster, with input and output leaders on the current broker and the transaction coordinator on an older broker. It does not inject a broker failure or perform a rolling upgrade. Those behaviors require separate scenarios. The snapshot verifies the topic leadership before the copy, and the copier log verifies the transaction coordinator it actually discovered.
 
 Results are retained in `results/20270101T214417Z-62e82d/`, `results/20270101T222304Z-83c255/`, `results/20270101T230005Z-1607f3/` and `results/20270101T233713Z-7ef63c/`. All 642 configured combinations have executed, and 638 have passed at least once under normal settings. Four milestone 4 reliability combinations remain unresolved.
+
+### Transaction step 10 – rolling broker upgrades
+
+**Implementation complete. Real-broker validation pending.**
+
+The upstream `core/transactions_upgrade_test.py::TransactionsUpgradeTest.test_transactions_upgrade` has eight collected, non-ignored parameterizations for Kafka 4.0.0, 3.9.1, 3.8.1, 3.7.2, 3.6.2, 3.5.2, 3.4.1 and 3.3.2. Each requests eight workers, `metadata_quorum=ISOLATED_KRAFT` and `group_protocol=None`, using classic groups. The same SHA-512-verified distributions and derived worker images from step 9 are reused. The upstream test runs from the read-only checkout with its original assertions.
+
+All three brokers and the isolated controller initially run the selected older release. An idempotent producer seeds 4,500 records in one input partition. A current Java assigned-partition copier uses transactions of five records, group-metadata-based transactional offset commits and random aborts. The concurrent read-committed consumer first receives data, then the upstream test upgrades the controller and each broker in sequence to the current Kafka version, waiting for all three replicas of both input and output topics to rejoin the ISR after each restart. After the binary roll, it upgrades `metadata.version` to `4.1-IV1` and `transaction.version` to 2, then restarts the three brokers again to ensure they advertise the new API versions. The upstream test waits for copying to finish, drains the concurrent consumer and starts a second verifying consumer. Both consumer streams must contain the same set of records as the acknowledged input with zero duplicates.
+
+The seed producer and both verifying consumers can be substituted independently. The seed producer finishes its workload before the binary upgrade begins, so its substitution provides supporting evidence for the historical broker rather than producer recovery during the upgrade. The concurrent consumer remains running through both restart rounds. The pinned aiokafka copier lacks the group-metadata offset commit API, leaving all 32 aiokafka copier substitutions unsupported even though aiokafka can consume the read-committed output.
+
+#### Upgrade evidence
+
+The runner checks that the controller and brokers initially start using the historical installation and that the actual node IDs, process roles and successful startup messages agree with the command trace. Every broker has three lifetimes (historical, current, current) and the isolated controller has two (historical, current). The first round must stop and restart the controller and then brokers 1, 2 and 3 with SIGTERM. The metadata and transaction feature upgrade commands must follow in that order, then the same three brokers must restart again. In the appended server stdout logs, each completed startup is associated with its actual `Kafka version` and `Kafka Server started` node ID. The runner requires the first controller stop to occur between copier start and completion, after the concurrent consumer starts. It also checks that the concurrent consumer stops only after the second restart round and copy completion, followed by the independent verifying consumer.
+
+When the verifying consumer is about to start, the driver observes the actual finalized features using the current Kafka `kafka-features.sh describe` command on its worker. The raw output and command are retained in `upgrade-features.json`. An observation error, missing process evidence or unexpected level makes an upstream PASS inconclusive. The runner retains the normal participation, delivery, successful commits and aborts and copier protocol checks. The protocol check requires actual v1 offset staging and permits observed v2 staging if copying remains active when the transaction feature is upgraded. The original workload may finish before that event. A passing result then establishes delivery across the rolling upgrade and final feature activation, with transaction protocol v2 copying still unexercised. The retained chronology and protocol counts distinguish these outcomes.
+
+Offline reclassification of the existing CLI-verified collection in `results/20270101T212100Z-inventory-c16331/` matched all eight exact cases. The full inventory remains 1,028 upstream cases and 3,564 matrix combinations, now with 674 configured combinations across 177 profiles. All 34 local regression checks passed, including the new matrix, real-version and restart trace requirements, finalized features and protocol evidence. The startup parser also identified all actual historical and current server versions in the eight retained mixed-version Java runs. The 642 previously executed combinations and their results are unchanged.
+
+#### Planned execution
+
+| Seed producer | Verifying consumers | Copier | Cases | Coverage |
+| --- | --- | --- | ---: | --- |
+| Java | Java | Java | 8 | Reference |
+| Java | aiokafka | Java | 8 | Target consumer |
+| aiokafka | Java | Java | 8 | Supporting producer |
+| aiokafka | aiokafka | Java | 8 | Target consumer and supporting producer |
+| Total | | | 32 | |
+
+Run the local checks and the eight Java references before the three aiokafka batches. The runner retains serial execution, 1,200 MiB worker and 800 MiB driver memory limits and archive verification. The upgrade profiles have a 1,200-second default per-case timeout to accommodate seven sequential Kafka restarts and the original ISR waits. On macOS, prefix the integration command with `caffeinate -i`.
+
+```bash
+python3 -m unittest discover -s tests
+
+python3 - ../aiokafka <<'PY'
+import subprocess
+import sys
+from run_suite import TESTS
+
+profiles = [name for name in TESTS if name.startswith('upgrade-transactions-')]
+base = [sys.executable, 'run_suite.py', '--aiokafka-source', sys.argv[1],
+        '--aiokafka-ref', 'b307235066732c28d3a0a09e4c710837575832fc',
+        '--transactional-copier', 'java']
+args = [arg for name in profiles for arg in ('--test', name)]
+for producer, consumer in (('java', 'java'), ('java', 'aiokafka'),
+                           ('aiokafka', 'java'), ('aiokafka', 'aiokafka')):
+    subprocess.run(base + args + ['--producer', producer, '--consumer', consumer], check=True)
+PY
+```
+
+Review the reference outcomes, actual startup and feature evidence, copy overlap, resource usage and elapsed times before running the substitutions. Keep individual failures and inconclusive results. Transactional producer benchmarks remain the next transaction-related scenario block.
