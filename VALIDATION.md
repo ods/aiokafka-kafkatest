@@ -762,3 +762,7 @@ PY
 ```
 
 Review the reference outcomes, actual startup and feature evidence, copy overlap, resource usage and elapsed times before running the substitutions. Keep individual failures and inconclusive results. Transactional producer benchmarks remain the next transaction-related scenario block.
+
+#### Reference batch in progress
+
+The first eight Java reference attempts produced seven passes and one failure. The Kafka 3.4.1 attempt timed out waiting for the copier after it had copied 4,085 of 4,500 records. The copier logged `UNKNOWN_SERVER_ERROR` on a transactional offset commit and entered a fatal error state. The broker group-coordinator log recorded `ArrayIndexOutOfBoundsException: Histogram recorded value cannot be negative` while handling that commit. The attempt recorded 817 committed and 409 aborted transactions, with offset staging under both protocol v1 and v2. Its result and compressed logs are retained in `results/20270102T045339Z-5949cd/upgrade-transactions-3.4.1-java-java/`. A separate Java reference retry passed and is retained in `results/20270102T055235Z-5b6f3b/`. This failure occurred without aiokafka participating. All eight Java references have a passing attempt. The 24 aiokafka combinations are running.
